@@ -23,7 +23,9 @@ IMG_EXTS = ('.png', '.jpg', '.jpeg', '.webp')
 IMG_GAP_IN = 0.1
 
 # "STORE_1.jpg", "STORE (2).png" → mã "STORE"
-CODE_SUFFIX_RE = re.compile(r'(\s*\(\d+\)|_\d+)$')
+# Phần đánh số / bản sao cuối tên ảnh: "X (2)", "X_3", "X (5)(1)", "X (5) " (dấu cách trước .jpg),
+# "X - Copy", "X copy (2)". Lặp được nhiều lớp; "copy" phải có dấu cách/gạch trước (không ăn mã …COPY).
+CODE_SUFFIX_RE = re.compile(r'((?:\s*\(\d+\)|_\d+|\s*-\s*copy\b|\s+copy\b|\s+)+)$', re.IGNORECASE)
 
 CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".autopptx_studio_v2")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")

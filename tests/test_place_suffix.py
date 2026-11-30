@@ -14,6 +14,14 @@ from autopptx2.datasource import (
 
 
 class TestPlaceSuffix(unittest.TestCase):
+    def test_copy_and_double_numbering_suffix(self):
+        """Ảnh chép/đổi tên: «X (5) .jpg», «X (5)(1)», «X - Copy» vẫn ra mã X."""
+        for fn in ('HLFIDECO (5) .jpg', 'HLFIDECO (5)(1).jpg', 'HLFIDECO (5) - Copy.jpg',
+                   'HLFIDECO - Copy (2).jpg', 'HLFIDECO copy.jpg', 'HLFIDECO_5.jpg'):
+            self.assertEqual(image_group_code(fn), 'HLFIDECO', fn)
+        self.assertEqual(image_group_code('KFCXCOPY.jpg'), 'KFCXCOPY')
+        self.assertEqual(image_group_code('SCHOOLGPF (2) - Copy.jpg'), 'SCHOOL')
+
     def test_screenshot_gpg(self):
         cases = (
             ('CDCONGNGHETHUDUCGPG', 'CDCONGNGHETHUDUC', 'GPG'),

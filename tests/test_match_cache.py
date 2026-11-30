@@ -45,6 +45,22 @@ class TestMatchRowCache(unittest.TestCase):
         by_code['ECOHOME1']['_SiteStatus'] = 'off'
         self.assertNotEqual(match_row('ECOHOME1BLOCKE3', by_code)[1], 'ECOHOME1')
 
+    def test_old_premium_tower_codes_map_to_building(self):
+        by_code = {c: {'Code_RP': c, 'Channel': 'Building Premium', '_SiteStatus': 'on'}
+                   for c in ('THESUNAVENUE', 'CT7DUONGNOI')}
+        by_code['B5CAUGIAY'] = {'Code_RP': 'B5CAUGIAY', 'Channel': 'Building', '_SiteStatus': 'on'}
+        self.assertEqual(match_row('THESUNAVENUESO3', by_code)[1:], ('THESUNAVENUE', 'exact'))
+        self.assertEqual(match_row('CT7DUONGNOIA', by_code)[1:], ('CT7DUONGNOI', 'exact'))
+        # chỉ áp cho Premium, và phần đuôi phải ngắn
+        self.assertNotEqual(match_row('B5CAUGIAYPLAZA', by_code)[1], 'B5CAUGIAY')
+        self.assertEqual(match_row('THESUNAVENUEKHUDOTHIMOI', by_code)[2], 'none')
+
+    def test_fuzzy_row_never_crosses_numbers_or_brand(self):
+        by_code = _rows('DHLUATCS3', 'B4CAUGIAY', 'PLBAUCAT', 'CT5AVANKHE')
+        for photo in ('DHLUATCS9', 'B5CAUGIAY', 'HLBAUCAT'):
+            self.assertEqual(match_row(photo, by_code)[2], 'none', photo)
+        self.assertEqual(match_row('CT5AVANKHUE', by_code)[1:], ('CT5AVANKHE', 'fuzzy'))
+
     def test_none_result_is_fresh_dict(self):
         by_code = _rows('HLNGUYENTRAI')
         r1, _, _ = match_row('ZZZZZZZZ', by_code)

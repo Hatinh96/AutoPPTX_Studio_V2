@@ -1571,14 +1571,26 @@ def _match_slow(key, by_code, merged, pool):
         if tower and tower != k and tower in by_code \
                 and str((by_code[tower] or {}).get('_SiteStatus') or '').strip().casefold() != 'off':
             return by_code[tower], tower, 'exact'
-    cand = difflib.get_close_matches(key, pool, n=1, cutoff=0.84)
-    if not cand and sfx and base:
-        cand = difflib.get_close_matches(base, pool, n=1, cutoff=0.84)
-    if cand:
-        row = by_code[cand[0]]
-        if str((row or {}).get('_SiteStatus') or '').strip().casefold() == 'off':
-            return {}, None, 'none'
-        return row, cand[0], 'fuzzy'
+    # Premium chỉ có mã toà; ảnh cũ đặt theo tháp kiểu THESUNAVENUESO3, CT7DUONGNOIA:
+    # mã toà Premium dài nhất là phần đầu mã ảnh, phần còn lại là ký hiệu tháp ngắn (≤6).
+    best = ''
+    for c, r in by_code.items():
+        if len(c) > len(best) and len(c) >= 6 and key.startswith(c) and 0 < len(key) - len(c) <= 6 \
+                and str((r or {}).get('Channel') or '') == 'Building Premium' \
+                and str((r or {}).get('_SiteStatus') or '').strip().casefold() != 'off':
+            best = c
+    if best:
+        return by_code[best], best, 'exact'
+    # Gần đúng chỉ khi chắc là cùng điểm (cùng đầu mã, cùng số, lệch ≤1 ký tự) — như avatar.
+    # Trước đây DHLUATCS9 lấy thông tin ĐH Luật CS3, B5CAUGIAY lấy B4CAUGIAY…
+    for k in ([key] + ([base] if sfx and base else [])):
+        for c in difflib.get_close_matches(k, pool, n=5, cutoff=0.84):
+            if not _avatar_fuzzy_ok(k, c):
+                continue
+            row = by_code[c]
+            if str((row or {}).get('_SiteStatus') or '').strip().casefold() == 'off':
+                return {}, None, 'none'
+            return row, c, 'fuzzy'
     return {}, None, 'none'
 
 
@@ -1959,11 +1971,12 @@ def build_info_table(row, siblings=None, qty_show=None):
 
 def channel_text(row, template):
     """Chuỗi phần tử Kênh từ template 'Report {channel} 2026'."""
-    ch = str(clean((row or {}).get('Channel'))).strip() or "Channel"
+    # Mã không có trong FILE TỔNG (không biết kênh): bỏ chỗ trống thay vì in chữ «Channel».
+    ch = str(clean((row or {}).get('Channel'))).strip()
     out = template or "Report {channel} 2026"
     for ph in ('{channel}', '{Channel}', '{CHANNEL}'):
         out = out.replace(ph, ch)
-    return out
+    return re.sub(r'\s{2,}', ' ', out).strip()
 
 
 def _ov_status(photos, screens, kind):

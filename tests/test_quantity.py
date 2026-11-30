@@ -150,6 +150,12 @@ class QuantityScreensTests(unittest.TestCase):
         self.assertEqual(_one_line('Tầng 1 toà N03-T6, đường Minh Tảo, '), 'Tầng 1 toà N03-T6, đường Minh Tảo')
         self.assertEqual(_one_line(None), '')
 
+    def test_channel_line_for_unknown_code_has_no_placeholder(self):
+        from autopptx2.datasource import channel_text
+        self.assertEqual(channel_text({'Channel': 'University'}, 'Report {channel} 2026'), 'Report University 2026')
+        self.assertEqual(channel_text({}, 'Report {channel} 2026'), 'Report 2026')
+        self.assertEqual(channel_text(None, None), 'Report 2026')
+
     def test_qty_show_hides_gp_from_screen_count(self):
         row = {'LCD': 2, 'DP': 6, 'GP': 10}
         self.assertEqual(screen_qty(row), 18)
