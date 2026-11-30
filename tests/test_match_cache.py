@@ -32,6 +32,19 @@ class TestMatchRowCache(unittest.TestCase):
         self.assertEqual(match_row('HLVINCOMBATRIE', a)[1], 'HLVINCOMBATRIEU')
         self.assertEqual(match_row('HLVINCOMBATRIE', b)[2], 'none')
 
+    def test_tower_photo_code_maps_to_building_code(self):
+        """List Premium chỉ có mã toà; ảnh đặt theo tháp/block/zone vẫn ra đúng toà."""
+        by_code = _rows('HANHOMESBLUESTAR', 'ECOHOME1', 'VINHOMEBASONAQUA2', 'DAQUABLOCKA')
+        for photo, want in (('HANHOMESBLUESTARBLOCKT1A', 'HANHOMESBLUESTAR'),
+                            ('ECOHOME1BLOCKE2', 'ECOHOME1'),
+                            ('VINHOMEBASONAQUA2ZONEA', 'VINHOMEBASONAQUA2'),
+                            ('DAQUABLOCKA', 'DAQUABLOCKA')):
+            row, code, kind = match_row(photo, by_code)
+            self.assertEqual((code, kind), (want, 'exact'), photo)
+        # toà đã OFF thì không ghép theo tháp
+        by_code['ECOHOME1']['_SiteStatus'] = 'off'
+        self.assertNotEqual(match_row('ECOHOME1BLOCKE3', by_code)[1], 'ECOHOME1')
+
     def test_none_result_is_fresh_dict(self):
         by_code = _rows('HLNGUYENTRAI')
         r1, _, _ = match_row('ZZZZZZZZ', by_code)

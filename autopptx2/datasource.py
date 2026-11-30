@@ -116,9 +116,11 @@ def _keyword_column(n):
     if n.startswith(_NOT_SCREEN_PREFIX) or any(w in n for w in _NOT_QTY_WORDS):
         return None
     if 'giantposter' in n or n.startswith('qtyofgp'):
-        for words, canon in _GP_WORDS:
-            if any(w in n for w in words):
-                return canon
+        # Lấy từ khoá xuất hiện SỚM nhất: "Qty of GP stay (Đã trừ các tầng gửi xe … tiện ích)"
+        # là GP tầng ở, phần ghi chú phía sau nhắc tới tầng khác không được thắng.
+        hits = [(n.find(w), canon) for words, canon in _GP_WORDS for w in words if w in n]
+        if hits:
+            return min(hits)[1]
         return 'GP' if 'giantposter' in n else None
     if 'digitalposter' in n:
         if 'stair' in n:
@@ -1232,6 +1234,8 @@ _AVATAR_FILE_SUF = re.compile(r'(_Ava|AA|A)$', re.IGNORECASE)
 # Alias mã block/tháp → ảnh avatar của mã gốc (giống V1, không phải fuzzy).
 _AVATAR_BASE_RE = re.compile(
     r'(BLOCK|THAP|SANH|KHOI|FLAT|TOWER).*$', re.IGNORECASE)
+# Phần tháp/block/zone trên mã ảnh — bỏ đi còn mã toà (dùng khi list chỉ có mã toà).
+_TOWER_PART_RE = re.compile(r'(BLOCK|THAP|SANH|KHOI|FLAT|TOWER|ZONE).*$', re.IGNORECASE)
 # Ảnh đánh số khi tải/chép: "X_9.jpg", "X (2).JPG", "XA~1.jpg" → cùng mã X.
 _AVATAR_PHOTO_NO = re.compile(r'(\s*\(\d+\)|_\d+|~\d+|\s+)+$')
 # Mã gần giống chỉ để LẤY ỨNG VIÊN; nhận hay không do _avatar_fuzzy_ok quyết định.
@@ -1546,6 +1550,13 @@ def _match_slow(key, by_code, merged, pool):
         return merge_rows(merged[key]), key, 'merged'
     if merged and sfx and base in merged:
         return merge_rows(merged[base]), base, 'merged'
+    # Ảnh đặt tên theo tháp/block (HANHOMESBLUESTARBLOCKT1A, ECOHOME1BLOCKE2) mà list chỉ có
+    # mã toà (Building Premium): bỏ phần BLOCK/THÁP/SẢNH/ZONE → mã toà. Quy tắc cố định, không đoán.
+    for k in (key, base):
+        tower = _TOWER_PART_RE.sub('', k or '').strip()
+        if tower and tower != k and tower in by_code \
+                and str((by_code[tower] or {}).get('_SiteStatus') or '').strip().casefold() != 'off':
+            return by_code[tower], tower, 'exact'
     cand = difflib.get_close_matches(key, pool, n=1, cutoff=0.84)
     if not cand and sfx and base:
         cand = difflib.get_close_matches(base, pool, n=1, cutoff=0.84)

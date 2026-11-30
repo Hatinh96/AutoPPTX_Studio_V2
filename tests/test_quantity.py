@@ -134,6 +134,13 @@ class QuantityScreensTests(unittest.TestCase):
         row = {'Channel': 'University', 'GP_Study': 12, 'GP_Facilities': 1}
         self.assertEqual(_quantity_text(row), '13 (1 GPF, 12 GPS)')
 
+    def test_gp_stay_header_with_note_is_floor_not_facilities(self):
+        from autopptx2.datasource import _keyword_column, _norm_header
+        h = 'Qty of GP\n stay\n(Đã trừ các tầng G, tầng gửi xe trên mặt đất và tầng tiện ích) '
+        self.assertEqual(_keyword_column(_norm_header(h)), 'GP_Floor')
+        self.assertEqual(_keyword_column(_norm_header('Qty of GP \nParking floor (Tầng gửi xe)')), 'GP_Parking')
+        self.assertEqual(_keyword_column(_norm_header('Qty of GP \nFacilities floor')), 'GP_Facilities')
+
     def test_qty_show_hides_gp_from_screen_count(self):
         row = {'LCD': 2, 'DP': 6, 'GP': 10}
         self.assertEqual(screen_qty(row), 18)
