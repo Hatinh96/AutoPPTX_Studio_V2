@@ -196,6 +196,20 @@ _HEADER_CODE_VALUES = (
 )
 
 
+def _one_line(v, first_line=False):
+    """Ô Excel nhiều dòng → một dòng.
+
+    Tên (first_line=True): chỉ lấy dòng đầu — BD hay ghi thêm mô tả dưới tên trường
+    («ĐẠI HỌC QUỐC GIA … CƠ SỞ 2 (KHU B)\\n- Với hơn 40 Block nhà…»), không phải tên điểm.
+    Địa chỉ / quận…: nối các dòng bằng dấu cách, bỏ dấu phẩy thừa ở cuối.
+    """
+    s = str(v if v is not None else '')
+    if first_line:
+        s = next((ln for ln in s.splitlines() if ln.strip()), '')
+    s = re.sub(r'\s+', ' ', s).strip()
+    return s.rstrip(' ,;') if not first_line else s
+
+
 def _is_blank(v):
     if v is None:
         return True
@@ -714,7 +728,7 @@ class ExcelSource:
                 rec['Channel'] = ''
             for k in ('Name', 'City', 'District', 'Address', 'Channel'):
                 if k in rec:
-                    rec[k] = str(clean(rec.get(k)) or '').strip()
+                    rec[k] = _one_line(clean(rec.get(k)), first_line=(k == 'Name'))
             if code:
                 rec['Code_RP'] = code
                 excel_row = header_idx + j + 2

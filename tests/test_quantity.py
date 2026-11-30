@@ -141,6 +141,15 @@ class QuantityScreensTests(unittest.TestCase):
         self.assertEqual(_keyword_column(_norm_header('Qty of GP \nParking floor (Tầng gửi xe)')), 'GP_Parking')
         self.assertEqual(_keyword_column(_norm_header('Qty of GP \nFacilities floor')), 'GP_Facilities')
 
+    def test_multiline_cells_become_one_line(self):
+        from autopptx2.datasource import _one_line
+        name = 'ĐẠI HỌC QUỐC GIA TP. HỒ CHÍ MINH CƠ SỞ 2 (KHU B)\n\n- Với hơn 40 Block nhà, 80 cầu thang bộ'
+        self.assertEqual(_one_line(name, first_line=True), 'ĐẠI HỌC QUỐC GIA TP. HỒ CHÍ MINH CƠ SỞ 2 (KHU B)')
+        self.assertEqual(_one_line('Số 166 đường CMT8, Phường Cái Khế,\nThành phố Cần Thơ'),
+                         'Số 166 đường CMT8, Phường Cái Khế, Thành phố Cần Thơ')
+        self.assertEqual(_one_line('Tầng 1 toà N03-T6, đường Minh Tảo, '), 'Tầng 1 toà N03-T6, đường Minh Tảo')
+        self.assertEqual(_one_line(None), '')
+
     def test_qty_show_hides_gp_from_screen_count(self):
         row = {'LCD': 2, 'DP': 6, 'GP': 10}
         self.assertEqual(screen_qty(row), 18)
