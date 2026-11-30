@@ -988,11 +988,48 @@ $('#bAcc').onclick = e => {
   m.style.top = (r.bottom + 6) + 'px'; m.style.right = (innerWidth - r.right) + 'px';
   const admin = ['admin', 'super_admin'].includes(S.me.role);
   m.innerHTML = `<div style="padding:8px 10px" class="small"><b>${esc(S.me.name || S.me.email)}</b><br><span class="muted">${esc(S.me.email)}</span></div>
-    ${admin ? '<a href="admin/">Trang quản trị kho</a>' : ''}<a href="quick/">Xuất nhanh (form đơn giản)</a><button data-m="dl">Tải ứng dụng máy tính</button><button data-m="pw">Đổi mật khẩu</button><button data-m="out">Đăng xuất</button>`;
+    ${admin ? '<a href="admin/">Trang quản trị kho</a>' : ''}<a href="quick/">Xuất nhanh (form đơn giản)</a><button data-m="dl">Tải ứng dụng máy tính</button><button data-m="keys">Khoá API cho AI agent</button><button data-m="pw">Đổi mật khẩu</button><button data-m="out">Đăng xuất</button>`;
   document.body.appendChild(m);
-  m.onclick = async ev => { const k = ev.target.dataset.m; if (k === 'pw') changePw(); if (k === 'dl') downloadsDlg(); if (k === 'out'){ try { await api('/logout', {method: 'POST'}); } catch(e){} showLogin(); } m.remove(); };
+  m.onclick = async ev => { const k = ev.target.dataset.m; if (k === 'pw') changePw(); if (k === 'dl') downloadsDlg(); if (k === 'keys') apiKeysDlg(); if (k === 'out'){ try { await api('/logout', {method: 'POST'}); } catch(e){} showLogin(); } m.remove(); };
   setTimeout(() => document.addEventListener('click', function h(ev){ if (!m.contains(ev.target)){ m.remove(); document.removeEventListener('click', h); } }), 0);
 };
+
+// ═══════════════════════ khoá API cho AI agent ═══════════════════════
+async function apiKeysDlg(){
+  let d; try { d = await api('/me/keys'); } catch(e){ return toast(e.message); }
+  const live = d.keys.filter(k => !k.revoked);
+  const base = location.origin + location.pathname.replace(/\/[^/]*$/, '');
+  const rows = live.length ? live.map(k => `<div style="display:flex;gap:10px;align-items:center;padding:8px 10px;background:var(--input);border-radius:9px">
+      <div style="flex:1;min-width:0"><b>${esc(k.name)}</b> <span class="tiny muted" style="font-family:monospace">${esc(k.prefix)}</span>
+      <div class="tiny muted">Tạo ${fmtT(k.created_at)} · ${k.last_used ? 'dùng lần cuối ' + fmtT(k.last_used) : 'chưa dùng'}</div></div>
+      <button class="btn danger sm" data-revoke="${k.id}" data-name="${esc(k.name)}">Thu hồi</button></div>`).join('')
+    : '<p class="small muted" style="margin:0">Chưa có khoá nào.</p>';
+  const r = await modal('Khoá API cho AI agent', `<p class="small" style="margin:0">Khoá cho AI agent (Claude, Muse…) <b>xuất báo cáo thay bạn</b>: đọc FILE TỔNG, mẫu, ảnh nền, tải ảnh và tải PPTX về. Khoá không vào được trang quản trị, không đổi được mật khẩu.</p>
+    <div style="display:flex;flex-direction:column;gap:6px">${rows}</div>
+    <div style="display:flex;gap:8px"><input class="inp" id="kName" placeholder="Tên khoá, vd «Claude máy Tài»" style="flex:1"><button class="btn pri" id="kNew">Tạo khoá</button></div>
+    <details class="small"><summary style="cursor:pointer">Cách cho agent dùng</summary><div class="tiny" style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
+      <span>• Hướng dẫn cho agent: <a href="${esc(base)}/api/agent" target="_blank" rel="noopener">${esc(base)}/api/agent</a> · OpenAPI: <a href="${esc(base)}/api/openapi.json" target="_blank" rel="noopener">openapi.json</a></span>
+      <span>• Gọi API: header <code>Authorization: Bearer apk_…</code></span>
+      <span>• Claude Desktop / Claude Code: dùng MCP <code>autopptx_mcp.py</code> (trong mã nguồn, thư mục <code>mcp/</code>), đặt biến <code>AUTOPPTX_API_KEY</code>.</span></div></details>`,
+    [['Đóng', 'btn', null]], {width: 620, onOpen: ov => {
+      ov.querySelectorAll('[data-revoke]').forEach(b => b.onclick = async () => {
+        if (!(await modal('Thu hồi khoá', `Thu hồi khoá «${esc(b.dataset.name)}»? Agent đang dùng khoá này sẽ mất quyền ngay.`, [['Huỷ', 'btn', false], ['Thu hồi', 'btn danger', true]]))) return;
+        try { await api('/me/keys/' + b.dataset.revoke, {method: 'DELETE'}); toast('Đã thu hồi khoá.'); } catch(e){ toast(e.message); }
+        ov.remove(); apiKeysDlg(); });
+      ov.querySelector('#kNew').onclick = async () => {
+        const name = ov.querySelector('#kName').value.trim(); if (!name) return toast('Đặt tên khoá để sau này nhận ra.');
+        let k; try { k = await api('/me/keys', {method: 'POST', json: {name}}); } catch(e){ return toast(e.message); }
+        ov.remove();
+        await modal('Khoá mới — chỉ hiện một lần', `<p class="small" style="margin:0">Sao chép và lưu khoá ngay. Đóng hộp này là <b>không xem lại được</b>; mất thì thu hồi và tạo khoá mới.</p>
+          <div style="display:flex;gap:6px"><input class="inp" id="kVal" readonly value="${esc(k.key)}" style="flex:1;font-family:monospace"><button class="btn pri" id="kCopy">Sao chép</button></div>
+          <p class="tiny muted" style="margin:0">Không gửi khoá qua nhóm chat chung. Ai có khoá là xuất báo cáo được bằng tài khoản của bạn.</p>`,
+          [['Đã lưu khoá', 'btn', null]], {width: 600, onOpen: o2 => { const i = o2.querySelector('#kVal'); i.select();
+            o2.querySelector('#kCopy').onclick = async () => { try { await navigator.clipboard.writeText(i.value); toast('Đã sao chép khoá.'); } catch(e){ i.select(); document.execCommand('copy'); toast('Đã sao chép khoá.'); } }; }});
+        apiKeysDlg();
+      };
+    }});
+  return r;
+}
 
 // ═══════════════════════ xuất trên máy chủ ═══════════════════════
 let exporting = null;

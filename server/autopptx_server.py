@@ -263,6 +263,18 @@ CREATE TABLE IF NOT EXISTS presets (
     updated_by INTEGER,
     UNIQUE (owner, name)
 );
+CREATE TABLE IF NOT EXISTS api_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    prefix TEXT NOT NULL,             -- vài ký tự đầu để nhận ra khoá, không đủ để dùng
+    key_hash TEXT NOT NULL UNIQUE,    -- sha256 của khoá; khoá gốc chỉ hiện 1 lần lúc tạo
+    created_at TEXT NOT NULL,
+    created_by INTEGER,
+    last_used TEXT,
+    last_used_ts REAL,
+    revoked_at TEXT
+);
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL,
@@ -705,6 +717,89 @@ def builtin_presets():
     return {name: P.preset_template(name) for name in P.PRESET_NAMES}
 
 
+# ═══════════════════════════ khoá API cho AI agent ═══════════════════════════
+API_KEY_PREFIX = 'apk_'
+API_KEY_MAX = 10                       # khoá còn hiệu lực / người
+# Khoá API làm thay người dùng mọi việc xuất báo cáo, nhưng không được quản trị,
+# đổi mật khẩu hay tự tạo khoá mới (lộ khoá không leo thang được).
+API_KEY_BLOCKED = ('/admin/', '/me/password', '/me/keys', '/logout')
+
+
+def new_api_key():
+    return API_KEY_PREFIX + secrets.token_urlsafe(32)
+
+
+def api_key_public(r):
+    return {'id': r['id'], 'name': r['name'], 'prefix': r['prefix'] + '…',
+            'created_at': r['created_at'], 'last_used': r['last_used'],
+            'revoked': bool(r['revoked_at']), 'revoked_at': r['revoked_at']}
+
+
+def key_blocked(p):
+    for b in API_KEY_BLOCKED:
+        root = b.rstrip('/')
+        if p == root or p.startswith(root + '/'):
+            return True
+    return False
+
+
+def openapi_spec():
+    """OpenAPI 3.1 rút gọn cho AI agent: đủ để xuất báo cáo bằng khoá API."""
+    def op(summary, desc='', body=None, params=None, resp='JSON {ok: true, …}'):
+        o = {'summary': summary, 'responses': {'200': {'description': resp}}}
+        if desc:
+            o['description'] = desc
+        if params:
+            o['parameters'] = params
+        if body:
+            o['requestBody'] = body
+        return o
+    jid = {'name': 'id', 'in': 'path', 'required': True, 'schema': {'type': 'string', 'pattern': '^[a-z0-9]{16}$'}}
+    path_p = {'name': 'path', 'in': 'path', 'required': True,
+              'schema': {'type': 'string'}, 'description': 'Đường dẫn tương đối của ảnh, vd «Tuần 45/HLBAUCAT_1.jpg»'}
+    js = lambda props, req=(): {'required': True, 'content': {'application/json': {'schema': {
+        'type': 'object', 'properties': props, 'required': list(req)}}}}
+    binary = lambda ct: {'required': True, 'content': {ct: {'schema': {'type': 'string', 'format': 'binary'}}}}
+    return {
+        'openapi': '3.1.0',
+        'info': {'title': 'AutoPPTX Web API', 'version': '1.0',
+                 'description': 'Xuất báo cáo hình ảnh PPTX của Golden Asia. Xác thực: '
+                                'Authorization: Bearer apk_… (khoá API tạo trên web, menu tài khoản → '
+                                'Khoá API cho AI agent). Hướng dẫn từng bước: GET /api/agent.'},
+        'servers': [{'url': (URL_PREFIX or '') + '/api'}],
+        'components': {'securitySchemes': {'apiKey': {'type': 'http', 'scheme': 'bearer'}}},
+        'security': [{'apiKey': []}],
+        'paths': {
+            '/me': {'get': op('Tài khoản đang dùng khoá')},
+            '/presets': {'get': op('Danh sách mẫu slide', 'id dạng «builtin:Báo cáo» hoặc số.')},
+            '/manifest/backgrounds': {'get': op('Ảnh nền dùng được', 'path dùng cho trường background khi tạo lần xuất.')},
+            '/excel/meta': {'get': op('FILE TỔNG đang áp dụng')},
+            '/excel/fields': {'get': op('Kênh / tỉnh / quận có trong FILE TỔNG', 'Giá trị cho overrides.channel_filter, city_filter, district_filter.')},
+            '/analyze': {'post': op('Thử khớp tên ảnh với FILE TỔNG trước khi tải ảnh',
+                                    'Chỉ gửi TÊN file; trả nhóm theo mã, mã không có trong FILE TỔNG, mã thiếu avatar.',
+                                    js({'files': {'type': 'array', 'items': {'type': 'string'}},
+                                        'preset_id': {'type': 'string'}}, ['files']))},
+            '/jobs': {
+                'get': op('20 lần xuất gần nhất'),
+                'post': op('Tạo lần xuất (trạng thái uploading)', 'Trả {id}. Tối đa 3 lần xuất chưa xong / người.',
+                           js({'title': {'type': 'string', 'description': 'Tên file PPTX'},
+                               'preset_id': {'type': 'string', 'description': 'Từ GET /presets; bỏ trống = mẫu mặc định'},
+                               'background': {'type': 'string', 'description': 'path từ GET /manifest/backgrounds'},
+                               'overrides': {'type': 'object', 'description': 'Ghi đè tuỳ chọn mẫu: n_per_slide, sort_mode, channel_filter, city_filter, district_filter, slides_per_file, fx{use_timestamp, stamp_location, minimap…}, qty_show{LCD,DP,DS,GP}'}}))},
+            '/jobs/{id}': {
+                'get': op('Trạng thái lần xuất', 'state: uploading → queued → running → done | failed | cancelled. Khi done có files[{name,size}] và report.', params=[jid]),
+                'delete': op('Xoá lần xuất đã xong', params=[jid])},
+            '/jobs/{id}/photos/{path}': {'put': op('Tải 1 ảnh lên (thân = byte ảnh)', 'Tên file ảnh phải bắt đầu bằng Code_RP (vd HLBAUCAT_2.jpg); thư mục con được giữ.',
+                                                   binary('image/jpeg'), [jid, path_p])},
+            '/jobs/{id}/order-list': {'put': op('Tuỳ chọn: list Excel xếp thứ tự slide', body=binary('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), params=[jid])},
+            '/jobs/{id}/start': {'post': op('Bắt đầu xuất sau khi tải đủ ảnh', params=[jid])},
+            '/jobs/{id}/cancel': {'post': op('Huỷ', params=[jid])},
+            '/jobs/{id}/files/{name}': {'get': op('Tải file kết quả (PPTX/Excel)', params=[jid, {'name': 'name', 'in': 'path', 'required': True, 'schema': {'type': 'string'}}],
+                                                  resp='File; giữ 24 giờ')},
+        },
+    }
+
+
 # ═══════════════════════════ chặn dò mật khẩu ═══════════════════════════
 _fail_lock = threading.Lock()
 _fails = {}           # email → [số lần sai liên tiếp, thời điểm sai gần nhất]
@@ -838,6 +933,24 @@ class Handler(BaseHTTPRequestHandler):
     def current_user(self, con, required=True):
         tok, via_cookie = self.token()
         u = None
+        self.via_key = None
+        if tok.startswith(API_KEY_PREFIX) and not via_cookie:
+            kh = sha256_bytes(tok.encode())
+            row = con.execute(
+                'SELECT k.id AS key_id, k.last_used_ts, u.* FROM api_keys k JOIN users u ON u.id=k.user_id '
+                'WHERE k.key_hash=? AND k.revoked_at IS NULL', (kh,)).fetchone()
+            if row and not row['disabled']:
+                self.via_key = row['key_id']
+                t = time.time()
+                if t - (row['last_used_ts'] or 0) > 600:   # ghi tối đa 1 lần/10 phút
+                    with _write_lock:
+                        con.execute('UPDATE api_keys SET last_used=?, last_used_ts=? WHERE id=?',
+                                    (now_iso(), t, row['key_id']))
+                        con.commit()
+                return row
+            if required:
+                raise ApiError(401, 'Khoá API không đúng, đã bị thu hồi, hoặc tài khoản đã bị khoá.')
+            return None
         if tok:
             th = sha256_bytes(tok.encode())
             row = con.execute(
@@ -926,13 +1039,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({'ok': True, 'time': now_iso()})
             if p == '/downloads' and m == 'GET':
                 return self.send_json(list_downloads())
+            if p == '/agent' and m in ('GET', 'HEAD'):
+                return self.serve_agent_doc()
+            if p == '/openapi.json' and m in ('GET', 'HEAD'):
+                return self.send_json(openapi_spec())
             if p == '/login' and m == 'POST':
                 return self.api_login(con)
             if p == '/logout' and m == 'POST':
                 return self.api_logout(con)
             u = self.current_user(con)
+            if self.via_key and key_blocked(p):
+                raise ApiError(403, 'Khoá API không dùng được cho việc này — đăng nhập web để làm.')
             if p == '/me' and m == 'GET':
-                return self.send_json({'user': user_public(u)})
+                out = {'user': user_public(u)}
+                if self.via_key:
+                    out['via_api_key'] = self.via_key
+                return self.send_json(out)
+            if p == '/me/keys' or p.startswith('/me/keys/'):
+                return self.api_keys(con, u, p[len('/me/keys'):], own=True)
             if p == '/me/password' and m == 'POST':
                 return self.api_change_password(con, u)
             mm = re.match(r'^/manifest/(avatars|backgrounds)$', p)
@@ -1434,6 +1558,71 @@ class Handler(BaseHTTPRequestHandler):
                                   if ACCEL_JOBS else '', ctype, name)
         raise ApiError(404, 'Không có API này.')
 
+    def api_keys(self, con, u, rest, own):
+        """Khoá API: own=True → khoá của mình; own=False (quản trị) → mọi khoá."""
+        m = self.command
+        if rest in ('', '/') and m == 'GET':
+            if own:
+                rows = con.execute('SELECT * FROM api_keys WHERE user_id=? ORDER BY id DESC',
+                                   (u['id'],)).fetchall()
+                return self.send_json({'ok': True, 'keys': [api_key_public(r) for r in rows]})
+            rows = con.execute('SELECT k.*, u.email FROM api_keys k JOIN users u ON u.id=k.user_id '
+                               'ORDER BY k.id DESC').fetchall()
+            return self.send_json({'ok': True, 'keys': [{**api_key_public(r), 'email': r['email']}
+                                                        for r in rows]})
+        if rest in ('', '/') and m == 'POST':
+            d = self.read_json()
+            name = re.sub(r'\s+', ' ', str(d.get('name') or '')).strip()[:60]
+            if not name:
+                raise ApiError(400, 'Đặt tên cho khoá (vd «Claude máy Tài», «Muse báo cáo tuần»).')
+            uid = u['id']
+            if not own and d.get('user_id'):
+                uid = int(d.get('user_id'))
+                if not con.execute('SELECT 1 FROM users WHERE id=?', (uid,)).fetchone():
+                    raise ApiError(404, 'Không có người dùng này.')
+            n = con.execute('SELECT COUNT(*) FROM api_keys WHERE user_id=? AND revoked_at IS NULL',
+                            (uid,)).fetchone()[0]
+            if n >= API_KEY_MAX:
+                raise ApiError(400, f'Tối đa {API_KEY_MAX} khoá còn hiệu lực — thu hồi bớt khoá cũ.')
+            key = new_api_key()
+            with _write_lock:
+                cur = con.execute(
+                    'INSERT INTO api_keys (user_id, name, prefix, key_hash, created_at, created_by) '
+                    'VALUES (?,?,?,?,?,?)',
+                    (uid, name, key[:len(API_KEY_PREFIX) + 6], sha256_bytes(key.encode()),
+                     now_iso(), u['id']))
+                audit(con, u['id'], 'api-key-create', f'#{cur.lastrowid} {name} → user {uid}')
+                con.commit()
+            r = con.execute('SELECT * FROM api_keys WHERE id=?', (cur.lastrowid,)).fetchone()
+            return self.send_json({'ok': True, 'key': key, 'info': api_key_public(r)})
+        mm = re.match(r'^/(\d+)$', rest)
+        if mm and m == 'DELETE':
+            kid = int(mm.group(1))
+            r = con.execute('SELECT * FROM api_keys WHERE id=?', (kid,)).fetchone()
+            if not r or (own and r['user_id'] != u['id']):
+                raise ApiError(404, 'Không có khoá này.')
+            if not r['revoked_at']:
+                with _write_lock:
+                    con.execute('UPDATE api_keys SET revoked_at=? WHERE id=?', (now_iso(), kid))
+                    audit(con, u['id'], 'api-key-revoke', f'#{kid} {r["name"]}')
+                    con.commit()
+            return self.send_json({'ok': True})
+        raise ApiError(405, 'Phương thức không hỗ trợ.')
+
+    def serve_agent_doc(self):
+        try:
+            with open(os.path.join(HERE, 'agent_api.md'), 'rb') as f:
+                data = f.read()
+        except OSError:
+            raise ApiError(404, 'Chưa có tài liệu cho agent.')
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/markdown; charset=utf-8')
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-cache')
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(data)
+
     def job_create(self, con, u):
         d = self.read_json_big()
         row = self.excel_for(con, u['id'])
@@ -1560,6 +1749,8 @@ class Handler(BaseHTTPRequestHandler):
     # ── quản trị ──
     def api_admin(self, con, u, p, q):
         m = self.command
+        if p == '/keys' or p.startswith('/keys/'):
+            return self.api_keys(con, u, p[len('/keys'):], own=False)
         if p == '/users' and m == 'GET':
             rows = con.execute('SELECT * FROM users ORDER BY name COLLATE NOCASE, email').fetchall()
             ex = {r['owner'] for r in con.execute('SELECT owner FROM excel')}

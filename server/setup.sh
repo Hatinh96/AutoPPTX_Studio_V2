@@ -60,7 +60,7 @@ PY
     sleep 10; waited=$((waited + 10))
   done
 fi
-install -m 644 "$SRC/autopptx_server.py" "$SRC/render_job.py" "$SRC/admin.html" "$SRC/report.html" "$SRC/editor.html" "$APP/"
+install -m 644 "$SRC/autopptx_server.py" "$SRC/render_job.py" "$SRC/admin.html" "$SRC/report.html" "$SRC/editor.html" "$SRC/agent_api.md" "$APP/"
 install -d -m 755 "$APP/static"
 install -m 644 "$SRC"/static/* "$APP/static/"
 rm -f "$APP"/autopptx2/*.py

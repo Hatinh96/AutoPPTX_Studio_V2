@@ -422,6 +422,160 @@ class StoreServerTest(unittest.TestCase):
         st, d = self.req('DELETE', f'/api/jobs/{jid}', self.staff)
         self.assertEqual(st, 200)
 
+    def test_api_keys_lifecycle(self):
+        """Khoá API: tạo (hiện 1 lần), dùng thay người dùng, bị chặn việc quản trị, thu hồi."""
+        st, d = self.req('POST', '/api/me/keys', self.staff, {'name': ''})
+        self.assertEqual(st, 400)
+        st, d = self.req('POST', '/api/me/keys', self.staff, {'name': 'Claude máy Staff'})
+        self.assertEqual(st, 200, d)
+        key, kid = d['key'], d['info']['id']
+        self.assertTrue(key.startswith('apk_') and len(key) > 40)
+        st, d = self.req('GET', '/api/me', key)
+        self.assertEqual((st, d['user']['email'], d['via_api_key']), (200, 'staff@x.vn', kid))
+        st, d = self.req('GET', '/api/presets', key)
+        self.assertEqual(st, 200)
+        # danh sách chỉ có tiền tố, không lộ khoá
+        st, d = self.req('GET', '/api/me/keys', self.staff)
+        k = next(x for x in d['keys'] if x['id'] == kid)
+        self.assertNotIn(key, json.dumps(d))
+        self.assertTrue(k['prefix'].startswith('apk_') and k['prefix'].endswith('…'))
+        # khoá không tự tạo khoá, đổi mật khẩu, đăng xuất hay quản trị
+        for m, p in (('GET', '/api/me/keys'), ('POST', '/api/me/password'), ('POST', '/api/logout'),
+                     ('GET', '/api/admin/users')):
+            st, d = self.req(m, p, key, {} if m == 'POST' else None)
+            self.assertIn(st, (403,) if p != '/api/logout' else (200, 403), (p, d))
+        st, d = self.req('POST', '/api/me/keys', self.admin, {'name': 'Admin bot'})
+        akey = d['key']
+        st, d = self.req('GET', '/api/admin/users', akey)
+        self.assertEqual(st, 403, 'khoá của quản trị viên cũng không vào trang quản trị')
+        st, d = self.req('GET', '/api/me', akey)
+        self.assertEqual(st, 200)
+        # quản trị viên thấy mọi khoá và thu hồi được
+        st, d = self.req('GET', '/api/admin/keys', self.admin)
+        self.assertIn('staff@x.vn', [x['email'] for x in d['keys']])
+        st, d = self.req('DELETE', f'/api/admin/keys/{d["keys"][0]["id"]}', self.admin)
+        self.assertEqual(st, 200)
+        st, _ = self.req('GET', '/api/me', akey)
+        self.assertEqual(st, 401)
+        # người khác không thu hồi được khoá của mình
+        st, d = self.req('POST', '/api/me/keys', self.admin, {'name': 'Admin 2'})
+        st, _ = self.req('DELETE', f'/api/me/keys/{d["info"]["id"]}', self.staff)
+        self.assertEqual(st, 404)
+        # thu hồi khoá của mình
+        st, _ = self.req('DELETE', f'/api/me/keys/{kid}', self.staff)
+        self.assertEqual(st, 200)
+        st, d = self.req('GET', '/api/me', key)
+        self.assertEqual(st, 401)
+        self.assertIn('Khoá API', d['msg'])
+        # khoá giả cùng tiền tố
+        st, _ = self.req('GET', '/api/me', 'apk_' + 'x' * 43)
+        self.assertEqual(st, 401)
+
+    def test_api_key_dies_with_disabled_user(self):
+        con = self.S.db()
+        con.execute("INSERT INTO users (email, name, role, pass_hash, must_change, created_at) "
+                    "VALUES ('temp@x.vn','Temp','user',?,0,?)",
+                    (self.S.hash_password('temppass1'), self.S.now_iso()))
+        con.commit()
+        con.close()
+        tok = self.login('temp@x.vn', 'temppass1')['token']
+        st, d = self.req('POST', '/api/me/keys', tok, {'name': 'bot'})
+        key = d['key']
+        st, _ = self.req('GET', '/api/me', key)
+        self.assertEqual(st, 200)
+        con = self.S.db()
+        con.execute("UPDATE users SET disabled=1 WHERE email='temp@x.vn'")
+        con.commit()
+        con.close()
+        st, _ = self.req('GET', '/api/me', key)
+        self.assertEqual(st, 401)
+
+    def test_api_key_limit(self):
+        con = self.S.db()
+        con.execute("INSERT INTO users (email, name, role, pass_hash, must_change, created_at) "
+                    "VALUES ('many@x.vn','Many','user',?,0,?)",
+                    (self.S.hash_password('manypass1'), self.S.now_iso()))
+        con.commit()
+        con.close()
+        tok = self.login('many@x.vn', 'manypass1')['token']
+        for i in range(self.S.API_KEY_MAX):
+            st, d = self.req('POST', '/api/me/keys', tok, {'name': f'k{i}'})
+            self.assertEqual(st, 200, d)
+        st, d = self.req('POST', '/api/me/keys', tok, {'name': 'thừa'})
+        self.assertEqual(st, 400)
+
+    def test_agent_docs_public(self):
+        st, b = self.req('GET', '/api/agent', raw=True)
+        self.assertEqual(st, 200)
+        self.assertIn('Bearer apk_'.encode(), b)
+        st, d = self.req('GET', '/api/openapi.json')
+        self.assertEqual(st, 200)
+        self.assertEqual(d['openapi'], '3.1.0')
+        for p in ('/jobs', '/jobs/{id}/photos/{path}', '/jobs/{id}/start', '/analyze'):
+            self.assertIn(p, d['paths'])
+
+    def test_mcp_server_exports_with_api_key(self):
+        """MCP stdio (mcp/autopptx_mcp.py) dùng khoá API: liệt kê công cụ, kiểm tra ảnh, xuất PPTX."""
+        import subprocess
+        from pptx import Presentation
+        if not getattr(type(self), '_worker', None):
+            type(self)._worker = threading.Thread(target=self.S.job_worker, daemon=True)
+            type(self)._worker.start()
+        hdr = {'X-File-Name': urllib.parse.quote('Mcp.xlsx')}
+        st, d = self.req('PUT', '/api/excel?target=all', self.admin, make_xlsx(['MCP01', 'MCP02']), hdr)
+        self.assertEqual(st, 200, d)
+        st, d = self.req('POST', '/api/me/keys', self.staff, {'name': 'MCP test'})
+        key = d['key']
+        with tempfile.TemporaryDirectory() as td:
+            pdir = os.path.join(td, 'Tuần 45')
+            os.makedirs(os.path.join(pdir, 'sub'))
+            for name, col in (('MCP01_1.jpg', (200, 0, 0)), ('MCP01_2.jpg', (0, 200, 0)),
+                              ('sub/MCP02 (1).jpg', (0, 0, 200)), ('KHONGCO_1.jpg', (9, 9, 9))):
+                with open(os.path.join(pdir, *name.split('/')), 'wb') as f:
+                    f.write(make_jpeg(320, 240, col))
+            env = {**os.environ, 'AUTOPPTX_URL': self.base, 'AUTOPPTX_API_KEY': key,
+                   'PYTHONIOENCODING': 'utf-8'}
+            reqs = [
+                {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+                 'params': {'protocolVersion': '2025-03-26', 'capabilities': {},
+                            'clientInfo': {'name': 't', 'version': '1'}}},
+                {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
+                {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
+                {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call',
+                 'params': {'name': 'autopptx_whoami', 'arguments': {}}},
+                {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
+                 'params': {'name': 'autopptx_check_photos', 'arguments': {'folder': pdir}}},
+                {'jsonrpc': '2.0', 'id': 5, 'method': 'tools/call',
+                 'params': {'name': 'autopptx_export_report',
+                            'arguments': {'folder': pdir, 'title': 'MCP W45', 'out_dir': td,
+                                          'max_wait_seconds': 180}}},
+                {'jsonrpc': '2.0', 'id': 6, 'method': 'tools/call',
+                 'params': {'name': 'autopptx_job_status', 'arguments': {'job_id': 'khongco00000000'}}},
+            ]
+            p = subprocess.run([sys.executable, os.path.join(ROOT, 'mcp', 'autopptx_mcp.py')],
+                               input='\n'.join(json.dumps(r, ensure_ascii=False) for r in reqs) + '\n',
+                               capture_output=True, text=True, encoding='utf-8', env=env, timeout=300)
+            out = {m['id']: m for m in map(json.loads, p.stdout.splitlines())}
+            self.assertEqual(set(out), {1, 2, 3, 4, 5, 6}, p.stderr)
+            self.assertEqual(out[1]['result']['serverInfo']['name'], 'autopptx')
+            tools = [t['name'] for t in out[2]['result']['tools']]
+            self.assertIn('autopptx_export_report', tools)
+            who = json.loads(out[3]['result']['content'][0]['text'])
+            self.assertEqual((who['email'], who['file_tong']), ('staff@x.vn', 'Mcp.xlsx'))
+            chk = json.loads(out[4]['result']['content'][0]['text'])
+            self.assertEqual(chk['photos'], 4)
+            self.assertIn('KHONGCO', chk['codes_not_in_file_tong'])
+            res = out[5]['result']
+            self.assertFalse(res.get('isError'), res)
+            exp = json.loads(res['content'][0]['text'])
+            self.assertEqual(exp['job']['state'], 'done', exp)
+            self.assertEqual(exp['uploaded'], 4)
+            pptx = [f for f in exp['saved_files'] if f.endswith('.pptx')]
+            self.assertEqual(len(pptx), 1)
+            self.assertTrue(os.path.isfile(pptx[0]))
+            self.assertGreaterEqual(len(Presentation(pptx[0]).slides), 2)
+            self.assertTrue(out[6]['result']['isError'])
+
     def test_analyze_groups_from_names(self):
         """Trang biên tập: gửi tên ảnh (chưa tải lên) → nhóm theo mã, khớp Excel, avatar."""
         hdr = {'X-File-Name': urllib.parse.quote('An.xlsx')}

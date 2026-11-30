@@ -10,6 +10,7 @@ SSH=(ssh -i "$KEY" -o BatchMode=yes "$HOST")
 "${SSH[@]}" 'rm -rf /tmp/autopptx-server && mkdir -p /tmp/autopptx-server/autopptx2'
 scp -q -i "$KEY" -o BatchMode=yes \
   server/autopptx_server.py server/render_job.py server/admin.html server/report.html server/editor.html \
+  server/agent_api.md \
   server/setup.sh server/requirements.txt server/autopptx-store.service server/nginx-autopptx.conf \
   "$HOST:/tmp/autopptx-server/"
 "${SSH[@]}" 'mkdir -p /tmp/autopptx-server/static'
