@@ -398,7 +398,7 @@ function aiDefText(){
   if (!S.aiDef) return '';
   if (!d) return 'AI đang dùng: mẫu «Báo cáo», nền trắng (chưa đặt mặc định).';
   const extra = Object.keys(d.settings || {}).length;
-  return `AI đang dùng: «${d.preset_name || 'Mặc định'}» · ${d.background ? 'nền ' + d.background.split('/').pop() : 'nền trắng'}${extra ? ` · ${extra} tuỳ chọn AI đã nhớ` : ''}${S.aiDef.updated_at ? ' · cập nhật ' + new Date(S.aiDef.updated_at).toLocaleString('vi-VN', {hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit'}) : ''}`;
+  return `AI đang dùng ${S.aiDef.scope === 'company' ? 'mặc định chung công ty' : 'mặc định riêng của bạn'}: «${d.preset_name || 'Mặc định'}» · ${d.background ? 'nền ' + d.background.split('/').pop() : 'nền trắng'}${extra ? ` · ${extra} tuỳ chọn AI đã nhớ` : ''}${S.aiDef.updated_at ? ' · cập nhật ' + new Date(S.aiDef.updated_at).toLocaleString('vi-VN', {hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit'}) : ''}`;
 }
 // ── ai đang làm việc ──
 const AV_COLORS = ['#1774d2', '#0f9d58', '#e8710a', '#a142f4', '#d93025', '#00897b', '#c2185b', '#6d4c41'];
@@ -844,6 +844,7 @@ function renderSide(){
       <div class="g2">${S.presets.map(p => `<button class="pick ${p.id === S.presetId ? 'on' : ''}" data-preset="${esc(p.id)}"><span class="pv" style="${presetThumb(p)}"></span><b class="small">${esc(p.name)}</b><span class="tiny muted">${kinds[p.kind]}</span></button>`).join('')}</div>
       <button class="btn" id="bSaveP" style="justify-content:center;border-style:dashed">Lưu bố cục hiện tại thành mẫu…</button>
       <button class="btn" id="bAiDef" style="justify-content:center" title="Gemini, Claude… xuất cho bạn sẽ dùng đúng mẫu, ảnh nền và tuỳ chọn đang thấy ở đây">Đặt làm mặc định cho AI</button>
+      ${S.me && ['admin', 'super_admin'].includes(S.me.role) ? '<button class="btn sm" id="bAiDefAll" style="justify-content:center" title="Ai chưa đặt mặc định riêng thì AI xuất theo bản này">Đặt làm mặc định chung (cả công ty)</button>' : ''}
       <div class="tiny muted" id="aiDefInfo" style="margin-top:-4px">${aiDefText()}</div>
       ${S.presets.find(p => p.id === S.presetId && p.kind === 'mine') ? `<button class="btn danger sm" id="bDelP">Xoá mẫu «${esc(S.presetName)}»</button>` : ''}
       <div style="height:1px;background:var(--border)"></div>
@@ -860,7 +861,15 @@ function renderSide(){
     $('#bAiDef').onclick = async () => {
       try {
         const r = await api('/me/agent-default', {method: 'PUT', json: {preset: {layout: S.layout, opts: S.opts}, preset_name: S.presetName || 'Mặc định của tôi', background: S.bg || ''}});
-        S.aiDef = {default: r.default, updated_at: new Date().toISOString()}; toast('AI sẽ xuất theo mẫu, ảnh nền và tuỳ chọn này.');
+        S.aiDef = {default: r.default, scope: 'mine', updated_at: new Date().toISOString()}; toast('AI sẽ xuất theo mẫu, ảnh nền và tuỳ chọn này.');
+        const el = $('#aiDefInfo'); if (el) el.textContent = aiDefText();
+      } catch(e){ toast(e.message); } };
+    if ($('#bAiDefAll')) $('#bAiDefAll').onclick = async () => {
+      if (S.bg && !S.bg.startsWith('shared/')) return toast('Mặc định chung chỉ dùng ảnh nền chung — chọn nền «chung».');
+      if (!(await modal('Mặc định chung cho cả công ty', `Mọi người <b>chưa đặt mặc định riêng</b> sẽ được AI xuất theo mẫu «${esc(S.presetName || 'hiện tại')}», ${S.bg ? 'nền ' + esc(S.bg.split('/').pop()) : 'nền trắng'} và tuỳ chọn đang thấy. Người đã đặt riêng giữ nguyên.`, [['Huỷ', 'btn', false], ['Đặt chung', 'btn pri', true]]))) return;
+      try {
+        await api('/admin/agent-default', {method: 'PUT', json: {preset: {layout: S.layout, opts: S.opts}, preset_name: S.presetName || 'Mặc định công ty', background: S.bg || ''}});
+        S.aiDef = await api('/me/agent-default'); toast('Đã đặt mặc định chung cho cả công ty.');
         const el = $('#aiDefInfo'); if (el) el.textContent = aiDefText();
       } catch(e){ toast(e.message); } };
     if (!S.aiDef) api('/me/agent-default').then(r => { S.aiDef = r; const el = $('#aiDefInfo'); if (el) el.textContent = aiDefText(); }).catch(() => {});

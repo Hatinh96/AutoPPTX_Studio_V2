@@ -41,6 +41,8 @@ def _fake_linkfetch(photos):
         normalize(link)
         if 'private' in link:
             raise LinkError('Không mở được thư mục Google Drive — bật chia sẻ.')
+        if 'slow' in link:
+            time.sleep(1.5)
         return 'gdrive', [{'rel': rel, 'size': len(b), 'data': b} for rel, b in photos.items()]
 
     m.LinkError, m.normalize, m.list_photos = LinkError, normalize, list_photos
@@ -410,7 +412,61 @@ class RemoteMcpDefaultTest(RemoteMcpTest):
         imgs = [c for c in content if c['type'] == 'image']
         self.assertEqual(len(imgs), 2)
         self.assertEqual(base64.b64decode(imgs[0]['data'])[:3], b'\xff\xd8\xff')
+        # link nặng (RAR lớn): công cụ trả «đang chuẩn bị» ngay, gọi lại thì có kết quả
+        self.S.MCP_WAIT, old = 0.3, self.S.MCP_WAIT
+        try:
+            err, r = self.tool(at, 'autopptx_check_link', {'link': 'https://drive.google.com/drive/folders/slow'})
+            self.assertEqual(r['state'], 'preparing', r)
+            time.sleep(2)
+            err, r = self.tool(at, 'autopptx_check_link', {'link': 'https://drive.google.com/drive/folders/slow'})
+            self.assertEqual(r['photos'], 4, r)
+        finally:
+            self.S.MCP_WAIT = old
         err, r = self.tool(at, 'autopptx_save_default', {'reset': True})
+        err, d = self.tool(at, 'autopptx_get_default')
+        self.assertIsNone(d['default'])
+
+
+class CompanyDefaultTest(RemoteMcpTest):
+    """Mặc định chung cả công ty: quản trị đặt; ai chưa đặt riêng thì AI dùng bản chung."""
+    test_discovery_and_unauthorized = test_oauth_tools_and_refresh = None
+    test_export_from_link_and_signed_download = None
+
+    def test_company_default_fallback(self):
+        from autopptx2 import pipeline as P
+        _, tok = self.full_connect()
+        at = tok['access_token']
+        sess = self.login('agent@x.vn', 'agentpass1')
+        tpl = P.preset_template('SALESKIT')
+        # người thường / khoá API không đặt được bản chung
+        st, _ = self.req('PUT', '/api/admin/agent-default', sess, {'preset': tpl})
+        self.assertEqual(st, 403)
+        st, _ = self.req('PUT', '/api/admin/agent-default', at, {'preset': tpl})
+        self.assertEqual(st, 403)
+        st, r = self.req('PUT', '/api/admin/agent-default', self.admin,
+                         {'preset': tpl, 'preset_name': 'SALESKIT', 'background': 'users/2/x.png'})
+        self.assertEqual(st, 400)
+        st, r = self.req('PUT', '/api/admin/agent-default', self.admin, {'preset': tpl, 'preset_name': 'SALESKIT'})
+        self.assertEqual(st, 200, r)
+        err, d = self.tool(at, 'autopptx_get_default')
+        self.assertEqual((d['scope'], d['default']['preset_name']), ('company', 'SALESKIT'))
+        err, out = self.tool(at, 'autopptx_export_from_link', {
+            'link': 'https://drive.google.com/drive/folders/abc', 'title': 'Chung W48'})
+        st, js = self.req('GET', f"/api/jobs/{out['job_id']}/settings", at)
+        self.assertEqual(js['preset']['opts']['slide_style'], 'saleskit')
+        self.tool(at, 'autopptx_cancel_job', {'job_id': out['job_id']})
+        # «từ nay…» → bản riêng kế thừa bản chung
+        err, r = self.tool(at, 'autopptx_save_default', {'settings': '{"fx.position": "top_left"}'})
+        err, d = self.tool(at, 'autopptx_get_default')
+        self.assertEqual((d['scope'], d['default']['preset_name'], d['default']['settings']['fx.position']),
+                         ('mine', 'SALESKIT', 'top_left'))
+        st, c = self.req('GET', '/api/admin/agent-default', self.admin)
+        self.assertEqual(c['default']['settings'], {})          # bản chung không bị đổi
+        # bỏ bản riêng → quay về bản chung
+        self.tool(at, 'autopptx_save_default', {'reset': True})
+        err, d = self.tool(at, 'autopptx_get_default')
+        self.assertEqual(d['scope'], 'company')
+        st, _ = self.req('DELETE', '/api/admin/agent-default', self.admin)
         err, d = self.tool(at, 'autopptx_get_default')
         self.assertIsNone(d['default'])
 

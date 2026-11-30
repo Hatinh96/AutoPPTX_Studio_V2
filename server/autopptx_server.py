@@ -690,6 +690,54 @@ def _linkfetch():
 LINK_CACHE_HOURS = 3
 
 
+# Danh sách ảnh của link đọc nền + nhớ 15 phút: AI (Gemini…) chỉ chờ mỗi lần gọi vài giây.
+MCP_WAIT = 8                  # giây tối đa một công cụ MCP được chờ trước khi trả «đang chuẩn bị»
+_link_lists = {}              # link → {'state': preparing|ready|error, 'ts', 'prov', 'entries', 'error'}
+_link_lists_lock = threading.Lock()
+LINK_LIST_TTL = 900
+
+
+def link_list_async(link, wait=0.0):
+    """Bắt đầu (hoặc dùng lại) việc đọc danh sách ảnh của link; chờ tối đa `wait` giây."""
+    t = time.time()
+    with _link_lists_lock:
+        for k in [k for k, v in _link_lists.items() if t - v['ts'] > LINK_LIST_TTL]:
+            _link_lists.pop(k, None)
+        st = _link_lists.get(link)
+        if st is None or st['state'] == 'error':
+            st = _link_lists[link] = {'state': 'preparing', 'ts': t, 'done': threading.Event()}
+
+            def run():
+                LF = _linkfetch()
+                try:
+                    prov, entries = LF.list_photos(link, link_workdir(link))
+                    st.update(state='ready', prov=prov, entries=entries, ts=time.time())
+                except LF.LinkError as e:
+                    st.update(state='error', error=str(e))
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    st.update(state='error', error=f'Lỗi khi đọc link: {type(e).__name__}')
+                finally:
+                    st['done'].set()
+            threading.Thread(target=run, daemon=True, name='link-list').start()
+    if wait > 0:
+        st['done'].wait(wait)
+    return st
+
+
+def warm_sources():
+    """Đọc sẵn FILE TỔNG chung + kho avatar lúc khởi động: lần «kiểm tra» đầu tiên không phải chờ."""
+    try:
+        con = db()
+        row = con.execute("SELECT * FROM excel WHERE owner='shared'").fetchone()
+        if row:
+            sources_cached(con, row)
+        con.close()
+    except Exception:
+        pass
+
+
 def link_workdir(link):
     """Thư mục tạm giải nén file nén của 1 link — «kiểm tra» rồi «xuất» chỉ tải 1 lần."""
     return os.path.join(DATA, 'linkcache', hashlib.sha256(link.strip().encode('utf-8')).hexdigest()[:24])
@@ -1089,7 +1137,7 @@ REMOTE_MCP_INSTRUCTIONS = (
     'Quy trình: người dùng gửi link Google Drive / OneDrive (chia sẻ «Bất kỳ ai có liên kết») tới thư mục ảnh '
     'hoặc file nén .zip/.rar/.7z → '
     'autopptx_check_link (báo mã lạ / thiếu avatar) → hỏi người dùng tên báo cáo, mẫu → autopptx_export_from_link → '
-    'autopptx_job_status (wait_seconds=45) tới khi state=done → gửi người dùng download_url. '
+    'autopptx_job_status (wait_seconds=8, gọi lại nhiều lần) tới khi state=done → gửi người dùng download_url. '
     'Đổi màu chữ, font, vị trí dấu ngày giờ…: autopptx_list_options rồi truyền settings. Sửa chữ trên slide '
     '(tên, địa chỉ, số màn… của từng mã) hoặc bổ sung mã thiếu trong FILE TỔNG: tham số texts. Muốn tính năng chưa có: '
     'autopptx_request_feature. Mỗi người dùng có mặc định riêng (mẫu, nền, tuỳ chọn, ghi chú): đọc bằng '
@@ -1170,8 +1218,8 @@ REMOTE_TOOLS = [
      'xem từng mã.',
      _O(['link'], link=_LINK,
         codes={'type': 'array', 'items': {'type': 'string'}, 'description': 'Chỉ xem các Code_RP này (tuỳ chọn)'},
-        max_images=_I('Tổng số ảnh trả về, 1–24 (mặc định 12)'),
-        max_per_code=_I('Số ảnh mỗi mã, 1–8 (mặc định 4)')), 'mt_view_photos'),
+        max_images=_I('Tổng số ảnh trả về, 1–24 (mặc định 8 — ít ảnh thì AI phân tích nhanh hơn)'),
+        max_per_code=_I('Số ảnh mỗi mã, 1–8 (mặc định 3)')), 'mt_view_photos'),
     ('autopptx_request_feature',
      'Gửi đề xuất tính năng mới / góp ý cho quản trị AutoPPTX khi người dùng muốn thứ chưa có trong '
      'autopptx_list_options (vd thêm cột thông tin, kiểu slide mới).',
@@ -1179,7 +1227,7 @@ REMOTE_TOOLS = [
     ('autopptx_job_status',
      'Trạng thái một lần xuất; khi state=done có files[].download_url (tải không cần đăng nhập, hết hạn sau 24 giờ).',
      _O(['job_id'], job_id=_T('job_id từ autopptx_export_from_link'),
-        wait_seconds=_I('Chờ tối đa bấy nhiêu giây cho tới khi xong (0–50, nên dùng 45)')), 'mt_job_status'),
+        wait_seconds=_I('Chờ tối đa bấy nhiêu giây (0–8). Chưa xong thì gọi lại sau vài giây')), 'mt_job_status'),
     ('autopptx_list_jobs', '20 lần xuất gần nhất của tài khoản (kèm link tải nếu còn hạn).', _O(), 'mt_list_jobs'),
     ('autopptx_cancel_job', 'Huỷ lần xuất đang lấy ảnh / chờ / chạy.',
      _O(['job_id'], job_id=_T('job_id')), 'mt_cancel'),
@@ -1308,8 +1356,14 @@ def match_row_cached(src, code):
     return match_row(code, src.by_code, src.merged)
 
 
-def agent_default(con, uid):
+COMPANY_DEFAULT_UID = 0          # dòng agent_defaults dùng chung cả công ty (quản trị đặt)
+
+
+def agent_default(con, uid, fallback=True):
+    """Mặc định riêng của người dùng; chưa đặt riêng thì (fallback) dùng mặc định chung công ty."""
     r = con.execute('SELECT data FROM agent_defaults WHERE user_id=?', (uid,)).fetchone()
+    if not r and fallback and uid != COMPANY_DEFAULT_UID:
+        r = con.execute('SELECT data FROM agent_defaults WHERE user_id=?', (COMPANY_DEFAULT_UID,)).fetchone()
     try:
         return json.loads(r['data']) if r else None
     except ValueError:
@@ -2468,30 +2522,46 @@ class Handler(BaseHTTPRequestHandler):
             jobs.append(d)
         return self.send_json({'ok': True, 'online': online_users(con), 'jobs': jobs, 'me': u['id']})
 
-    def api_agent_default(self, con, u):
-        """Mặc định cho AI agent của từng tài khoản: mẫu + nền + tuỳ chọn + ghi chú AI cần nhớ.
+    def api_agent_default(self, con, u, company=False):
+        """Mặc định cho AI agent: mẫu + nền + tuỳ chọn + ghi chú AI cần nhớ.
 
-        PUT (web «Đặt làm mặc định cho AI»): thay mẫu / nền, xoá tuỳ chọn AI đã ghi đè (bản web là chuẩn).
-        PATCH (AI «từ nay…»): gộp thêm settings / đổi mẫu, nền / ghi chú. DELETE: về mặc định gốc.
+        company=False: của từng tài khoản (/api/me/agent-default); company=True: chung cả công ty
+        (/api/admin/agent-default, quản trị đặt) — ai chưa đặt riêng thì AI dùng bản chung.
+        PUT (web «Đặt làm mặc định…»): thay mẫu / nền, xoá tuỳ chọn AI đã ghi đè (bản web là chuẩn).
+        PATCH (AI «từ nay…»): gộp thêm settings / đổi mẫu, nền / ghi chú. DELETE: bỏ bản này.
         """
         m = self.command
-        cur = agent_default(con, u['id'])
+        target = COMPANY_DEFAULT_UID if company else u['id']
+        cur = agent_default(con, target, fallback=False)
+        comp = agent_default(con, COMPANY_DEFAULT_UID, fallback=False)
+        pick = lambda x: {k: x.get(k) for k in ('preset_name', 'background', 'settings', 'notes')} if x else None
+        when = lambda uid: (con.execute('SELECT updated_at FROM agent_defaults WHERE user_id=?', (uid,)).fetchone()
+                            or {'updated_at': None})['updated_at']
         if m == 'GET':
-            r = con.execute('SELECT updated_at FROM agent_defaults WHERE user_id=?', (u['id'],)).fetchone()
-            out = None
-            if cur:
-                out = {k: cur.get(k) for k in ('preset_name', 'background', 'settings', 'notes')}
-            return self.send_json({'ok': True, 'default': out, 'updated_at': r['updated_at'] if r else None})
+            if company:
+                return self.send_json({'ok': True, 'default': pick(comp), 'scope': 'company' if comp else None,
+                                       'updated_at': when(COMPANY_DEFAULT_UID)})
+            use = cur or comp
+            return self.send_json({'ok': True, 'default': pick(use),
+                                   'scope': 'mine' if cur else ('company' if comp else None),
+                                   'updated_at': when(u['id'] if cur else COMPANY_DEFAULT_UID),
+                                   'company': pick(comp)})
         if m == 'DELETE':
             with _write_lock:
-                con.execute('DELETE FROM agent_defaults WHERE user_id=?', (u['id'],))
+                con.execute('DELETE FROM agent_defaults WHERE user_id=?', (target,))
+                audit(con, u['id'], 'agent-default', 'DELETE chung' if company else 'DELETE')
                 con.commit()
-            return self.send_json({'ok': True, 'msg': 'AI sẽ dùng lại mẫu «Báo cáo», nền trắng.'})
+            if company:
+                return self.send_json({'ok': True, 'msg': 'Đã bỏ mặc định chung: ai chưa đặt riêng sẽ dùng '
+                                                          'mẫu «Báo cáo», nền trắng.'})
+            return self.send_json({'ok': True, 'msg': 'AI sẽ dùng mặc định chung của công ty.' if comp else
+                                   'AI sẽ dùng lại mẫu «Báo cáo», nền trắng.'})
         if m not in ('PUT', 'PATCH'):
             raise ApiError(405, 'Phương thức không hỗ trợ.')
         d = self.read_json_big()
-        base = cur or {'preset': builtin_presets()['Báo cáo'], 'preset_name': 'Báo cáo', 'background': '',
-                       'settings': {}, 'notes': ''}
+        base = cur or (None if company else comp) or {
+            'preset': builtin_presets()['Báo cáo'], 'preset_name': 'Báo cáo', 'background': '',
+            'settings': {}, 'notes': ''}
         new = json.loads(json.dumps(base))
         if isinstance(d.get('preset'), dict):
             new['preset'] = {'layout': dict(d['preset'].get('layout') or {}),
@@ -2508,9 +2578,10 @@ class Handler(BaseHTTPRequestHandler):
             bg = str(d.get('background') or '').strip()
             if bg:
                 rel = clean_rel(bg, 'backgrounds')
-                if not rel or not (rel.startswith('shared/') or rel.startswith(f'users/{u["id"]}/')) \
-                        or not os.path.isfile(store_path('backgrounds', rel)):
-                    raise ApiError(400, 'Ảnh nền không hợp lệ (xem autopptx_list_backgrounds).')
+                ok_scope = rel and (rel.startswith('shared/') or (not company and rel.startswith(f'users/{u["id"]}/')))
+                if not ok_scope or not os.path.isfile(store_path('backgrounds', rel)):
+                    raise ApiError(400, 'Mặc định chung chỉ dùng được ảnh nền chung (shared/).' if company and rel
+                                   else 'Ảnh nền không hợp lệ (xem autopptx_list_backgrounds).')
                 bg = rel
             new['background'] = bg
         if m == 'PUT':
@@ -2535,12 +2606,13 @@ class Handler(BaseHTTPRequestHandler):
         with _write_lock:
             con.execute('INSERT INTO agent_defaults (user_id, data, updated_at) VALUES (?,?,?) '
                         'ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at',
-                        (u['id'], raw, now_iso()))
-            audit(con, u['id'], 'agent-default', f'{m} {new.get("preset_name")} · {new.get("background") or "nền trắng"}')
+                        (target, raw, now_iso()))
+            audit(con, u['id'], 'agent-default', f'{m}{" chung" if company else ""} {new.get("preset_name")} · '
+                                                 f'{new.get("background") or "nền trắng"}')
             con.commit()
-        return self.send_json({'ok': True, 'default': {k: new.get(k) for k in
-                                                       ('preset_name', 'background', 'settings', 'notes')},
-                               'msg': 'Đã lưu mặc định cho AI.'})
+        return self.send_json({'ok': True, 'default': pick(new), 'scope': 'company' if company else 'mine',
+                               'msg': 'Đã lưu mặc định chung cho cả công ty.' if company else
+                               'Đã lưu mặc định cho AI.'})
 
     def api_feedback(self, con, u):
         """Góp ý / đề xuất tính năng (AI agent gửi thay người dùng) — quản trị xem ở /api/admin/requests."""
@@ -2563,14 +2635,25 @@ class Handler(BaseHTTPRequestHandler):
 
     # ── lấy ảnh từ link ──
     def api_link_list(self):
+        """wait (giây, mặc định 600): chờ đọc xong; hết giờ → state=preparing, gọi lại sau."""
         d = self.read_json()
         LF = _linkfetch()
         try:
             link = LF.normalize(d.get('link'))
-            prov, entries = LF.list_photos(link, link_workdir(link))
         except LF.LinkError as e:
             raise ApiError(400, str(e))
-        return self.send_json({'ok': True, 'provider': prov, 'count': len(entries),
+        try:
+            wait = max(0.0, min(600.0, float(d.get('wait', 600))))
+        except (TypeError, ValueError):
+            wait = 600.0
+        st = link_list_async(link, wait)
+        if st['state'] == 'error':
+            raise ApiError(400, st['error'])
+        if st['state'] != 'ready':
+            return self.send_json({'ok': True, 'state': 'preparing',
+                                   'msg': 'Đang tải / giải nén ảnh trong link — gọi lại sau khoảng 10 giây.'})
+        entries = st['entries']
+        return self.send_json({'ok': True, 'state': 'ready', 'provider': st['prov'], 'count': len(entries),
                                'files': [e['rel'] for e in entries],
                                'size': sum(e.get('size') or 0 for e in entries)})
 
@@ -2584,15 +2667,21 @@ class Handler(BaseHTTPRequestHandler):
         from autopptx2.datasource import screen_qty, _quantity_text
         try:
             link = LF.normalize(d.get('link'))
-            _, entries = LF.list_photos(link, link_workdir(link))
         except LF.LinkError as e:
             raise ApiError(400, str(e))
+        st = link_list_async(link, float(d.get('wait', 600) or 0))
+        if st['state'] == 'error':
+            raise ApiError(400, st['error'])
+        if st['state'] != 'ready':
+            return self.send_json({'ok': True, 'state': 'preparing', 'groups': [],
+                                   'msg': 'Đang tải / giải nén ảnh trong link — gọi lại sau khoảng 10 giây.'})
+        entries = st['entries']
         by_rel = {e['rel']: e for e in entries}
         groups = P.group_names(list(by_rel))
         want = [re.sub(r'\s+', '', str(c)).upper() for c in (d.get('codes') or []) if str(c).strip()]
         per = max(1, min(8, int(d.get('max_per_code') or 4)))
-        total = max(1, min(24, int(d.get('max_images') or 12)))
-        size = max(256, min(1280, int(d.get('size') or 768)))
+        total = max(1, min(24, int(d.get('max_images') or 8)))
+        size = max(256, min(1280, int(d.get('size') or 640)))
         codes = [c for c in groups if not want or c.upper() in want]
         row_x = self.excel_for(con, u['id'])
         src = sources_cached(con, row_x) if row_x else None
@@ -3067,7 +3156,10 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                         'sẽ ra slide thiếu thông tin — báo người dùng sửa tên ảnh nếu cần.'}
 
     def mt_check_link(self, a):
-        lst = self.loop('POST', '/link/list', {'link': a.get('link')}, timeout=300)
+        lst = self.loop('POST', '/link/list', {'link': a.get('link'), 'wait': MCP_WAIT}, timeout=60)
+        if lst.get('state') == 'preparing':
+            return {'state': 'preparing', 'msg': lst.get('msg'),
+                    'next': 'Gọi lại autopptx_check_link với cùng link sau khoảng 10 giây.'}
         out = {'provider': lst.get('provider'), 'photos': lst.get('count'),
                'size_mb': round((lst.get('size') or 0) / 1048576, 1)}
         out.update(self._check(lst.get('files') or [], a.get('preset_id')))
@@ -3122,8 +3214,8 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             except ApiError:
                 pass
             raise
-        out = self._job_out(self._wait(jid, 20))
-        out['next'] = ('Gọi autopptx_job_status với job_id này (wait_seconds=45) cho tới khi state = done, '
+        out = self._job_out(self._wait(jid, 4))
+        out['next'] = ('Gọi autopptx_job_status với job_id này (wait_seconds=8), lặp lại tới khi state = done, '
                        'rồi gửi người dùng download_url trong files.')
         return out
 
@@ -3154,7 +3246,7 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
 
     def mt_job_status(self, a):
         try:
-            secs = max(0, min(50, int(a.get('wait_seconds') or 0)))
+            secs = max(0, min(MCP_WAIT, int(a.get('wait_seconds') or 0)))
         except (TypeError, ValueError):
             secs = 0
         return self._job_out(self._wait(self._jid(a), secs))
@@ -3171,8 +3263,10 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
     def mt_get_default(self, a):
         d = self.loop('GET', '/me/agent-default')
         if not d.get('default'):
-            return {'default': None, 'msg': 'Chưa có mặc định riêng: dùng mẫu «Báo cáo», nền trắng.'}
-        return {'default': d['default'], 'updated_at': d.get('updated_at')}
+            return {'default': None, 'msg': 'Chưa có mặc định: dùng mẫu «Báo cáo», nền trắng.'}
+        return {'default': d['default'], 'scope': d.get('scope'), 'updated_at': d.get('updated_at'),
+                'note': 'scope=company: đang dùng mặc định chung của công ty (autopptx_save_default sẽ tạo bản '
+                        'riêng cho người này, kế thừa bản chung).' if d.get('scope') == 'company' else ''}
 
     def mt_save_default(self, a):
         if a.get('reset'):
@@ -3189,11 +3283,14 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         return self.loop('PATCH', '/me/agent-default', body)
 
     def mt_view_photos(self, a):
-        body = {'link': a.get('link'), 'codes': a.get('codes') or [],
-                'max_images': a.get('max_images') or 12, 'max_per_code': a.get('max_per_code') or 4}
+        body = {'link': a.get('link'), 'codes': a.get('codes') or [], 'wait': MCP_WAIT,
+                'max_images': a.get('max_images') or 8, 'max_per_code': a.get('max_per_code') or 3}
         if isinstance(body['codes'], str):
             body['codes'] = [c for c in re.split(r'[,;\s]+', body['codes']) if c]
-        d = self.loop('POST', '/link/photos', body, timeout=300)
+        d = self.loop('POST', '/link/photos', body, timeout=120)
+        if d.get('state') == 'preparing':
+            return {'state': 'preparing', 'msg': d.get('msg'),
+                    'next': 'Gọi lại autopptx_view_photos với cùng link sau khoảng 10 giây.'}
         summary = [{k: g.get(k) for k in ('code', 'name', 'screens', 'screens_text', 'photos_total')}
                    for g in d.get('groups') or []]
         content = [{'type': 'text', 'text': json.dumps({
@@ -3271,6 +3368,8 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             except FileNotFoundError:
                 pass
             return self.send_json({'ok': True})
+        if p == '/agent-default':
+            return self.api_agent_default(con, u, company=True)
         if p == '/requests' and m == 'GET':
             rows = con.execute('SELECT f.*, u.email FROM feature_requests f LEFT JOIN users u ON u.id=f.user_id '
                                'ORDER BY f.id DESC LIMIT 200').fetchall()
@@ -3413,6 +3512,7 @@ def main(argv):
         sys.exit(2)
     init_db()
     recover_jobs()
+    threading.Thread(target=warm_sources, daemon=True, name='warm').start()
     threading.Thread(target=job_worker, daemon=True, name='job-worker').start()
     threading.Thread(target=job_janitor, daemon=True, name='job-janitor').start()
     srv = ThreadingHTTPServer((BIND, PORT), Handler)
