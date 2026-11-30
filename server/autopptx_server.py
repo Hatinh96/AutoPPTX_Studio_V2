@@ -707,28 +707,50 @@ def builtin_presets():
 
 # ═══════════════════════════ chặn dò mật khẩu ═══════════════════════════
 _fail_lock = threading.Lock()
-_fails = {}           # email → [thời điểm sai]
+_fails = {}           # email → [số lần sai liên tiếp, thời điểm sai gần nhất]
+# Không khoá tài khoản: 10 lần sai đầu nhập lại ngay; sau đó phải chờ 15 giây, rồi 30 giây, rồi 5 phút
+# (5 phút cho mỗi lần sai tiếp theo). Đăng nhập đúng, hoặc 30 phút không sai, thì đếm lại từ đầu.
+LOGIN_FREE_TRIES = 10
+LOGIN_WAITS = (15, 30, 300)
+LOGIN_FAIL_RESET = 1800
 
 
-def login_blocked(email):
+def login_wait(email):
+    """Số giây còn phải chờ trước khi được thử mật khẩu tiếp (0 = thử được ngay)."""
     t = time.time()
     with _fail_lock:
-        lst = [x for x in _fails.get(email, []) if t - x < 600]
-        _fails[email] = lst
-        return len(lst) >= 6
+        n, last = _fails.get(email, (0, 0.0))
+        if n and t - last > LOGIN_FAIL_RESET:
+            _fails.pop(email, None)
+            return 0
+        if n < LOGIN_FREE_TRIES:
+            return 0
+        wait = LOGIN_WAITS[min(n - LOGIN_FREE_TRIES, len(LOGIN_WAITS) - 1)]
+        return max(0, int(last + wait - t + 0.999))
 
 
 def login_failed(email):
     with _fail_lock:
-        _fails.setdefault(email, []).append(time.time())
+        n, _ = _fails.get(email, (0, 0.0))
+        _fails[email] = (n + 1, time.time())
+
+
+def login_ok(email):
+    with _fail_lock:
+        _fails.pop(email, None)
+
+
+def wait_text(sec):
+    return f'{sec} giây' if sec < 60 else f'{(sec + 59) // 60} phút'
 
 
 # ═══════════════════════════ HTTP ═══════════════════════════
 class ApiError(Exception):
-    def __init__(self, status, msg):
+    def __init__(self, status, msg, retry_after=None):
         super().__init__(msg)
         self.status = status
         self.msg = msg
+        self.retry_after = retry_after
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -938,7 +960,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_admin(con, u, p[6:], q)
             raise ApiError(404, 'Không có API này.')
         except ApiError as e:
-            self.send_json({'ok': False, 'msg': e.msg}, status=e.status)
+            if e.retry_after:
+                self.send_json({'ok': False, 'msg': e.msg, 'retry_after': e.retry_after}, status=e.status,
+                               headers={'Retry-After': str(e.retry_after)})
+            else:
+                self.send_json({'ok': False, 'msg': e.msg}, status=e.status)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as e:      # lỗi lạ: ghi log, không lộ chi tiết
@@ -993,8 +1019,9 @@ class Handler(BaseHTTPRequestHandler):
         client = str(d.get('client') or self.headers.get('User-Agent') or '')[:120]
         if not email or not pw:
             raise ApiError(400, 'Nhập email và mật khẩu.')
-        if login_blocked(email):
-            raise ApiError(429, 'Sai quá nhiều lần. Thử lại sau 10 phút.')
+        wait = login_wait(email)
+        if wait:
+            raise ApiError(429, f'Sai mật khẩu nhiều lần. Thử lại sau {wait_text(wait)}.', retry_after=wait)
         u = con.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone()
         if not u or u['disabled'] or not check_password(pw, u['pass_hash']):
             login_failed(email)
@@ -1003,6 +1030,7 @@ class Handler(BaseHTTPRequestHandler):
             print(f'login thất bại: {email[:80]} · {why} · {client[:80]}', file=sys.stderr, flush=True)
             time.sleep(0.8)
             raise ApiError(401, 'Sai email hoặc mật khẩu.')
+        login_ok(email)
         tok = secrets.token_urlsafe(32)
         t = time.time()
         with _write_lock:

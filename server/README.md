@@ -31,6 +31,16 @@ người dùng trên VPS của công ty.
 - **Đối chiếu mã RP** (tab trên trang quản trị): dùng đúng `ExcelSource` + `AvatarIndex` của
   app → mã thiếu ảnh, ảnh không khớp mã nào, mã có nhiều ảnh; tải CSV mã thiếu ảnh.
 
+## Dùng chung với trang chấm điểm thuyết trình
+
+Trang chấm điểm `https://talent.goldenasia.vn/vote/` (dịch vụ `ga360-vote`, mã ở `E:\GOLDEN AI\360 VIEW\deploy`)
+cho người chấm đăng nhập bằng **chính tài khoản AutoPPTX**: nó gọi `POST /api/login`, `GET /api/me`,
+`POST /api/me/password`, `POST /api/logout` qua `127.0.0.1:8780`. Vì vậy:
+
+- Khoá / xoá tài khoản ở đây thì người đó cũng không chấm điểm được nữa.
+- Tài khoản `must_change` (mới, mật khẩu tạm) phải đặt mật khẩu riêng trên trang chấm trước khi chấm.
+- Đổi đường dẫn hay cách trả lời của 4 API trên thì phải sửa cả `vote-server.py`.
+
 ## Việc thường làm
 
 Cập nhật mã máy chủ (từ thư mục BD, Git Bash):
