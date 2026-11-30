@@ -787,7 +787,8 @@ function renderSide(){
       <div style="display:flex;justify-content:space-between;align-items:center"><h2>Ảnh nền</h2><span class="small muted">${S.bgs.filter(b => b.path.startsWith('shared/')).length} chung · ${S.bgs.filter(b => !b.path.startsWith('shared/')).length} của tôi</span></div>
       <div class="g2"><button class="pick ${S.bg ? '' : 'on'}" data-bg=""><span class="pv"></span><span class="tiny">Nền trắng</span></button>
         ${S.bgs.map(b => `<button class="pick ${S.bg === b.path ? 'on' : ''}" data-bg="${esc(b.path)}"><span class="pv" style="background-image:url('api/files/backgrounds/${enc(b.path)}')"></span><span class="tiny" style="display:flex;width:100%;justify-content:space-between"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.path.split('/').pop())}</span><span class="${b.path.startsWith('shared/') ? 'muted' : ''}" style="${b.path.startsWith('shared/') ? '' : 'color:var(--sel-t)'}">${b.path.startsWith('shared/') ? 'chung' : 'của tôi'}</span></span></button>`).join('')}</div>
-      <button class="btn" id="bUpBg" style="justify-content:center">Tải ảnh nền của tôi lên…</button>`;
+      <button class="btn" id="bUpBg" style="justify-content:center">Tải ảnh nền của tôi lên…</button>
+      ${bgDeletable().length ? `<button class="btn danger sm" id="bMgBg" style="justify-content:center">Xoá ảnh nền… (${bgDeletable().length})</button>` : ''}`;
     s.querySelectorAll('[data-preset]').forEach(b => b.onclick = async () => {
       if (S.dirty && !(await modal('Đổi mẫu', 'Bố cục đang chỉnh sẽ được thay bằng mẫu mới (vẫn hoàn tác được bằng Ctrl+Z).', [['Huỷ', 'btn', false], ['Đổi mẫu', 'btn pri', true]]))) return;
       await applyPreset(b.dataset.preset, 'keepfilters'); S.dirty = false; renderSide(); });
@@ -795,6 +796,7 @@ function renderSide(){
     $('#bSaveP').onclick = savePresetDlg;
     if ($('#bDelP')) $('#bDelP').onclick = async () => { if (!(await modal('Xoá mẫu', `Xoá mẫu «${esc(S.presetName)}» khỏi máy chủ?`, [['Huỷ', 'btn', false], ['Xoá', 'btn danger', true]]))) return; await api('/presets/' + S.presetId, {method: 'DELETE'}); await loadPresets(); renderHeader(); renderSide(); toast('Đã xoá mẫu.'); };
     $('#bUpBg').onclick = () => $('#bgInput').click();
+    if ($('#bMgBg')) $('#bMgBg').onclick = bgManageDlg;
   } else if (S.tab === 'dau'){
     const fx = S.opts.fx;
     s.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between"><h2>Đóng dấu lên ảnh</h2><label class="c small"><input type="checkbox" data-fx="use_timestamp" ${fx.use_timestamp ? 'checked' : ''}> Bật</label></div>
@@ -846,9 +848,47 @@ function bindOpts(root){
 $('#rail').onclick = e => { const b = e.target.closest('button'); if (b){ S.tab = b.dataset.tab; renderSide(); } };
 $('#bgInput').onchange = async e => {
   const fs = [...e.target.files]; e.target.value = ''; let ok = 0;
+  if (fs.length > 5 && !(await modal('Tải nhiều ảnh nền?', `Bạn đang tải <b>${fs.length} ảnh</b> vào <b>Ảnh nền</b> (nền slide). Ảnh hiện trường để xuất báo cáo phải thêm ở tab <b>Nguồn</b>.`,
+    [['Huỷ', 'btn', false], [`Vẫn tải ${fs.length} ảnh nền`, 'btn pri', true]]))) return;
   for (const f of fs){ try { await api(`/files/backgrounds/users/${S.me.id}/` + encodeURIComponent(f.name.normalize('NFC')), {method: 'PUT', body: f}); ok++; } catch(err){ toast(err.message); } }
   await loadBgs(); renderSide(); if (ok) toast(`Đã tải ${ok} ảnh nền lên.`);
 };
+// Ảnh nền xoá được: của tôi; quản trị viên xoá được cả nền chung.
+function bgDeletable(){
+  const admin = S.me && ['admin', 'super_admin'].includes(S.me.role);
+  return (S.bgs || []).filter(b => !b.path.startsWith('shared/') || admin);
+}
+async function bgManageDlg(){
+  const list = bgDeletable();
+  const tile = b => `<label class="pick" style="position:relative;cursor:pointer"><input type="checkbox" data-del="${esc(b.path)}" style="position:absolute;top:8px;left:8px;width:16px;height:16px">
+    <img loading="lazy" src="api/files/backgrounds/${enc(b.path)}" alt="" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:4px;border:1px solid var(--border);background:#fff">
+    <span class="tiny" style="display:flex;width:100%;justify-content:space-between;gap:4px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.path.split('/').pop())}</span><span class="muted">${b.path.startsWith('shared/') ? 'chung' : 'của tôi'}</span></span></label>`;
+  const mine = list.filter(b => !b.path.startsWith('shared/')).length;
+  const sel = await modal('Xoá ảnh nền', `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      ${mine ? `<button class="btn sm" id="bgAllMine">Chọn tất cả của tôi (${mine})</button>` : ''}<button class="btn sm" id="bgNone">Bỏ chọn</button>
+      <span class="small muted" id="bgCount" style="margin-left:auto">Chưa chọn ảnh nào</span></div>
+    <div class="g2" style="grid-template-columns:repeat(auto-fill,minmax(130px,1fr));max-height:min(60vh,520px);overflow:auto;padding:2px">${list.map(tile).join('')}</div>`,
+    [['Huỷ', 'btn', null], ['Xoá ảnh đã chọn', 'btn danger', ov => { const v = [...ov.querySelectorAll('[data-del]:checked')].map(i => i.dataset.del); if (!v.length){ toast('Chọn ảnh cần xoá.'); return false; } return v; }]],
+    {width: 760, onOpen: ov => {
+      const boxes = [...ov.querySelectorAll('[data-del]')], cnt = ov.querySelector('#bgCount');
+      const upd = () => { const n = boxes.filter(i => i.checked).length; cnt.textContent = n ? `Đã chọn ${n} ảnh` : 'Chưa chọn ảnh nào'; };
+      boxes.forEach(i => i.addEventListener('change', upd));
+      const all = ov.querySelector('#bgAllMine'); if (all) all.onclick = () => { boxes.forEach(i => { i.checked = !i.dataset.del.startsWith('shared/'); }); upd(); };
+      ov.querySelector('#bgNone').onclick = () => { boxes.forEach(i => { i.checked = false; }); upd(); };
+    }});
+  if (!sel) return;
+  const shared = sel.filter(p => p.startsWith('shared/')).length;
+  if (!(await modal('Xác nhận xoá', `Xoá vĩnh viễn <b>${sel.length} ảnh nền</b> khỏi máy chủ?${shared ? ` Trong đó có <b>${shared} nền chung</b> — mọi người sẽ không dùng được nữa.` : ''} Không khôi phục được.`,
+    [['Huỷ', 'btn', false], [`Xoá ${sel.length} ảnh`, 'btn danger', true]]))) return;
+  let done = 0, ok = 0; const fail = [], queue = [...sel];
+  const work = async () => { while (queue.length){ const p = queue.shift();
+    try { await api('/files/backgrounds/' + enc(p), {method: 'DELETE'}); ok++; } catch(err){ fail.push(p); }
+    if (++done % 20 === 0) toast(`Đang xoá ${done}/${sel.length}…`); } };
+  await Promise.all(Array.from({length: Math.min(6, sel.length)}, work));
+  if (sel.includes(S.bg)){ pushUndo(); S.bg = ''; saveDraft(); }
+  await loadBgs(); renderSide(); renderSlide();
+  toast(fail.length ? `Đã xoá ${ok} ảnh, ${fail.length} ảnh lỗi.` : `Đã xoá ${ok} ảnh nền.`);
+}
 async function savePresetDlg(){
   const admin = ['admin', 'super_admin'].includes(S.me.role);
   const r = await modal('Lưu mẫu lên máy chủ', `<label class="f">Tên mẫu (trùng tên thì ghi đè)<input class="inp" id="pName" value="${esc(S.presets.find(p => p.id === S.presetId && p.kind !== 'builtin') ? S.presetName : '')}" placeholder="vd Sales · CF tuần"></label>${admin ? '<label class="c"><input type="checkbox" id="pShared"> Mẫu chung cho mọi người</label>' : ''}<p class="small muted" style="margin:0">Lưu bố cục, tuỳ chọn và dấu ngày giờ hiện tại. App desktop cũng lưu được mẫu bằng menu tài khoản.</p>`,
