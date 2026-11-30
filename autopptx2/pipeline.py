@@ -270,8 +270,32 @@ class Prepared:
         self.stats = stats
 
 
+# Cột người dùng / AI agent được sửa chữ riêng cho 1 lần xuất (không đổi FILE TỔNG).
+TEXT_OVERRIDE_FIELDS = ('Name', 'Location', 'Address', 'Ward', 'District', 'City', 'Channel', 'Type',
+                        'Size', 'GP_Size', 'Note', 'Except', 'DP', 'LCD', 'GP', 'GP_Inside', 'GP_Ground',
+                        'GP_Facilities', 'GP_Parking', 'GP_Study', 'GP_Floor', 'DS', 'DPS', 'DPF', 'LED',
+                        'TrafficDay', 'TrafficWeek', 'Quantity')
+
+
+def apply_row_overrides(by_code, overrides):
+    """{Code_RP: {cột: giá trị}} → sửa dòng tương ứng; mã chưa có trong FILE TỔNG thì thêm dòng mới."""
+    n = 0
+    for code, fields in (overrides or {}).items():
+        code = str(code or '').strip().upper()
+        if not code or not isinstance(fields, dict):
+            continue
+        row = by_code.get(code)
+        if row is None:
+            row = by_code[code] = {'Code_RP': code, '_SiteStatus': 'on'}
+        for k, v in fields.items():
+            if k in TEXT_OVERRIDE_FIELDS:
+                row[k] = v
+        n += 1
+    return n
+
+
 def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
-            order_list_path=None, bg_image=None):
+            order_list_path=None, bg_image=None, row_overrides=None):
     """Đọc FILE TỔNG + ảnh → ExportJob giống hệt app desktop."""
     layout, opts = resolve_preset(preset)
 
@@ -283,6 +307,8 @@ def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
         order_list.load(order_list_path)
 
     by_code = excel.by_code(None, include_off=True)
+    if row_overrides:
+        apply_row_overrides(by_code, row_overrides)
     merged = build_merged_groups(by_code)
     ch = opts.get('channel_filter', ALL_CHANNELS)
     if ch == ALL_CHANNELS or not by_code:

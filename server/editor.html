@@ -36,6 +36,8 @@ input[type=checkbox],input[type=range]{accent-color:var(--accent)}
 .g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .step{width:17px;height:17px;border-radius:50%;background:var(--accent);color:#fff;display:inline-grid;place-items:center;font-size:10px;font-weight:700;flex-shrink:0}
 .h{display:flex;align-items:center;gap:7px;font-weight:600;font-size:12px}
+.avs{display:inline-flex;align-items:center}.avs i{width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font:700 9px/1 system-ui,sans-serif;color:#fff;margin-left:-7px;border:2px solid var(--panel);font-style:normal;position:relative}.avs i:first-child{margin-left:0}.avs i.busy::after{content:"";position:absolute;right:-2px;bottom:-2px;width:8px;height:8px;border-radius:50%;background:#22c55e;border:2px solid var(--panel)}
+.tm{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)}.tm:last-child{border-bottom:0}.tm .avs i{width:30px;height:30px;font-size:11px}.tm .bar{height:4px;border-radius:2px;background:#2a2a33;margin-top:5px;overflow:hidden}.tm .bar b{display:block;height:100%;background:var(--accent)}.tag{font-size:10px;padding:1px 7px;border-radius:99px;background:#2b2140;color:#c4a6ff;white-space:nowrap}
 .muted{color:var(--muted)}.small{font-size:11px}.tiny{font-size:10px}
 .ok{color:var(--ok)}.warn{color:var(--warn)}.err{color:var(--err)}
 .stat{background:var(--input);border-radius:6px;padding:5px 3px;text-align:center}
@@ -158,6 +160,7 @@ table.info td{padding:0 2px;vertical-align:middle;overflow:hidden}
     <button class="btn icon ghost" id="bSavePreset" aria-label="Lưu thành mẫu trên máy chủ" title="Lưu thành mẫu trên máy chủ"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h8V3"/><path d="M8 21v-7h8v7"/></svg></button>
     <button class="btn icon ghost" id="bReset" aria-label="Đặt lại theo mẫu" title="Đặt lại theo mẫu"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></button>
     <div style="flex:1;min-width:8px"></div>
+    <button class="btn sm" id="bTeam" title="Ai đang làm việc" style="display:none;align-items:center;gap:7px;padding-left:10px"><span class="avs" id="teamAv"></span><span id="teamTxt" style="white-space:nowrap"></span></button>
     <span id="syncChip" class="tiny" style="padding:3px 9px;border-radius:99px;background:#12261a;color:#6ee7a0;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis">Đang tải…</span>
     <button class="btn" id="bJobs">Lần xuất</button>
     <button class="btn pri" id="bExport" style="height:30px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>Xuất PPTX</button>
@@ -390,11 +393,62 @@ async function showLogin(){
   const root = $('#login .rocket-login');
   if (root && !RL && window.RocketLogin){ try { RL = window.RocketLogin.init(root); } catch(e){ console.error(e); } }
 }
+// ── ai đang làm việc ──
+const AV_COLORS = ['#1774d2', '#0f9d58', '#e8710a', '#a142f4', '#d93025', '#00897b', '#c2185b', '#6d4c41'];
+let TEAM = null, teamT = null;
+function initials(n){ const w = String(n || '?').trim().split(/\s+/).filter(Boolean); return (w.length > 1 ? w.slice(-2).map(x => x[0]).join('') : w[0].slice(0, 2)).toUpperCase(); }
+function avColor(n){ let h = 0; for (const c of String(n)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return AV_COLORS[h % AV_COLORS.length]; }
+function avHtml(n, busy){ return `<i class="${busy ? 'busy' : ''}" style="background:${avColor(n)}" title="${esc(n)}">${esc(initials(n))}</i>`; }
+function aiName(src){ return String(src || '').replace(/\s*\(kết nối\)\s*$/, ''); }
+function agoTxt(s){ s = +s || 0; return s < 60 ? 'vừa xong' : s < 3600 ? Math.round(s / 60) + ' phút trước' : Math.round(s / 3600) + ' giờ trước'; }
+async function pollTeam(){
+  clearTimeout(teamT); teamT = setTimeout(pollTeam, 20000);
+  if (document.hidden || !S.me) return;
+  try { TEAM = await api('/activity'); } catch(e){ return; }
+  const busy = TEAM.jobs.filter(j => j.state !== 'done');
+  const busyNames = new Set(busy.map(j => j.user));
+  const names = [...new Set([...busy.map(j => j.user), ...TEAM.online.map(o => o.name)])];
+  const b = $('#bTeam');
+  b.style.display = names.length ? 'inline-flex' : 'none';
+  $('#teamAv').innerHTML = names.slice(0, 4).map(n => avHtml(n, busyNames.has(n))).join('') + (names.length > 4 ? `<i style="background:#3a3a44">+${names.length - 4}</i>` : '');
+  $('#teamTxt').textContent = busy.length ? `${busy.length} đang xuất` : `${TEAM.online.length} đang online`;
+  b.title = 'Đang làm việc: ' + names.join(', ');
+}
+function teamHtml(){
+  if (!TEAM) return '<p class="small muted">Đang tải…</p>';
+  const jobLine = j => {
+    let st = '', bar = '';
+    if (j.state === 'running'){ st = j.total ? `Đang dựng ${j.done}/${j.total} slide` : 'Đang chuẩn bị…'; bar = j.total ? `<div class="bar"><b style="width:${Math.round(100 * j.done / j.total)}%"></b></div>` : ''; }
+    else if (j.state === 'queued') st = `Đang chờ lượt (thứ ${j.queue})`;
+    else if (j.state === 'uploading') st = j.msg || 'Đang tải ảnh lên…';
+    else st = `Xong ${agoTxt(j.ago)}`;
+    return `<div class="tm"><span class="avs">${avHtml(j.user, j.state !== 'done')}</span><div style="flex:1;min-width:0">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><b>${esc(j.user)}</b>${j.mine ? '<span class="tiny muted">(bạn)</span>' : ''}${j.source ? `<span class="tag">qua ${esc(aiName(j.source))}</span>` : ''}</div>
+      <div class="small" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(j.title)} · ${j.photos} ảnh</div>
+      <div class="tiny muted">${esc(st)}</div>${bar}</div></div>`;
+  };
+  const busy = TEAM.jobs.filter(j => j.state !== 'done'), done = TEAM.jobs.filter(j => j.state === 'done').reverse().slice(0, 5);
+  const on = TEAM.online.map(o => `<div class="tm"><span class="avs">${avHtml(o.name)}</span><div style="flex:1"><b>${esc(o.name)}</b>${o.user_id === TEAM.me ? ' <span class="tiny muted">(bạn)</span>' : ''}
+      <div class="tiny muted">${o.via ? 'qua ' + esc(aiName(o.via)) : 'trên web'} · ${agoTxt(o.ago)}</div></div></div>`).join('');
+  return `<div class="small muted" style="margin-bottom:2px">ĐANG XUẤT BÁO CÁO (${busy.length})</div>${busy.map(jobLine).join('') || '<p class="small muted">Không có ai đang xuất — máy chủ rảnh.</p>'}
+    ${done.length ? `<div class="small muted" style="margin:10px 0 2px">VỪA XONG</div>${done.map(jobLine).join('')}` : ''}
+    <div class="small muted" style="margin:10px 0 2px">ĐANG ONLINE (${TEAM.online.length})</div>${on || '<p class="small muted">—</p>'}`;
+}
+$('#bTeam').onclick = async () => {
+  await pollTeam();
+  let iv = null;
+  await modal('Đang làm việc', `<div id="teamBox">${teamHtml()}</div>`, [['Đóng', 'btn', null]], {width: 480, onOpen: ov => {
+    iv = setInterval(async () => { if (!document.body.contains(ov)){ clearInterval(iv); return; } await pollTeam(); const b = ov.querySelector('#teamBox'); if (b) b.innerHTML = teamHtml(); }, 5000); }});
+  clearInterval(iv);
+};
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.me) pollTeam(); });
+
 async function enter(u){
   S.me = u; $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
   if (RL){ try { RL.destroy(); } catch(_){} RL = null; }
   $('#bAcc').textContent = (u.name || u.email).split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
   await Promise.all([loadFields(), loadPresets(), loadBgs()]);
+  pollTeam();
   const d = loadDraft();
   if (d && d.layout && d.opts){ S.presetId = d.presetId; S.presetName = d.presetName; S.layout = d.layout; S.opts = d.opts; S.bg = d.bg || ''; S.base = null;
     // bản nháp cũ (trước 05/11) tắt địa điểm mặc định → bật lại 1 lần như app
@@ -1007,11 +1061,18 @@ async function apiKeysDlg(){
   const r = await modal('Khoá API cho AI agent', `<p class="small" style="margin:0">Khoá cho AI agent (Claude, Muse…) <b>xuất báo cáo thay bạn</b>: đọc FILE TỔNG, mẫu, ảnh nền, tải ảnh và tải PPTX về. Khoá không vào được trang quản trị, không đổi được mật khẩu.</p>
     <div style="display:flex;flex-direction:column;gap:6px">${rows}</div>
     <div style="display:flex;gap:8px"><input class="inp" id="kName" placeholder="Tên khoá, vd «Claude máy Tài»" style="flex:1"><button class="btn pri" id="kNew">Tạo khoá</button></div>
+    <div class="small" style="padding:10px;border:1px solid var(--line,#333);border-radius:8px">
+      <b>Gemini, Claude web, ChatGPT… (không cần khoá):</b> thêm máy chủ MCP / Connector với URL
+      <code id="kMcp" style="user-select:all">${esc(base)}/mcp</code> <button class="btn sm" id="kCopy">Chép</button><br>
+      <span class="tiny muted">Ứng dụng AI mở trang đăng nhập AutoPPTX → bấm Cho phép. Gửi AI link thư mục ảnh Google Drive / OneDrive (chia sẻ «Bất kỳ ai có liên kết») để xuất báo cáo. Kết nối hiện trong danh sách trên với tên «… (kết nối)».</span></div>
     <details class="small"><summary style="cursor:pointer">Cách cho agent dùng</summary><div class="tiny" style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
       <span>• Hướng dẫn cho agent: <a href="${esc(base)}/api/agent" target="_blank" rel="noopener">${esc(base)}/api/agent</a> · OpenAPI: <a href="${esc(base)}/api/openapi.json" target="_blank" rel="noopener">openapi.json</a></span>
       <span>• Gọi API: header <code>Authorization: Bearer apk_…</code></span>
       <span>• Claude Desktop / Claude Code: dùng MCP <code>autopptx_mcp.py</code> (trong mã nguồn, thư mục <code>mcp/</code>), đặt biến <code>AUTOPPTX_API_KEY</code>.</span></div></details>`,
     [['Đóng', 'btn', null]], {width: 620, onOpen: ov => {
+      ov.querySelector('#kCopy').onclick = async () => {
+        try { await navigator.clipboard.writeText(ov.querySelector('#kMcp').textContent); toast('Đã chép URL MCP.'); }
+        catch(e){ toast('Chọn và chép URL bằng tay.'); } };
       ov.querySelectorAll('[data-revoke]').forEach(b => b.onclick = async () => {
         if (!(await modal('Thu hồi khoá', `Thu hồi khoá «${esc(b.dataset.name)}»? Agent đang dùng khoá này sẽ mất quyền ngay.`, [['Huỷ', 'btn', false], ['Thu hồi', 'btn danger', true]]))) return;
         try { await api('/me/keys/' + b.dataset.revoke, {method: 'DELETE'}); toast('Đã thu hồi khoá.'); } catch(e){ toast(e.message); }

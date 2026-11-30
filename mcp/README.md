@@ -1,5 +1,21 @@
 # AutoPPTX MCP — cho AI agent xuất báo cáo PPTX
 
+## 0. Nhanh nhất: MCP từ xa — Gemini, Claude web, ChatGPT… (không cài gì, không cần khoá)
+
+Thêm máy chủ MCP / Connector với URL **`https://talent.goldenasia.vn/pptx/mcp`**:
+
+- **Gemini**: Cài đặt → Ứng dụng đã kết nối → Thêm máy chủ MCP → dán URL → Tiếp theo → trang AutoPPTX
+  hiện ra: nhập email + mật khẩu → **Cho phép**.
+- **Claude.ai / Claude Desktop**: Settings → Connectors → Add custom connector → dán URL → Connect.
+- **ChatGPT**: Settings → Connectors (Developer mode) → Create → URL trên, xác thực OAuth.
+
+Rồi nhắn AI: *«Kiểm tra rồi xuất báo cáo CF W48 từ link https://drive.google.com/drive/folders/… mẫu SALESKIT,
+đóng dấu ngày giờ»*. Thư mục ảnh Google Drive / OneDrive phải chia sẻ **«Bất kỳ ai có liên kết»**; AI trả
+link tải PPTX (hết hạn sau 24 giờ). Thu hồi kết nối: web AutoPPTX → menu tài khoản → Khoá API cho AI agent
+→ khoá «… (kết nối)» → Thu hồi.
+
+Cách dưới đây (file `autopptx_mcp.py`) dành cho ảnh nằm **trên máy tính** của bạn.
+
 `autopptx_mcp.py` là MCP server (stdio, chỉ cần Python 3.8+, không cài thêm gì) để Claude Desktop,
 Claude Code hoặc agent hỗ trợ MCP xuất báo cáo trên AutoPPTX Web bằng **khoá API**.
 

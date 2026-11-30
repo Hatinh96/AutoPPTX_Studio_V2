@@ -75,7 +75,8 @@ def main(job_dir):
             preset=spec.get('preset'),
             avatar_dir=spec.get('avatar_dir'),
             order_list_path=order if os.path.isfile(order) else None,
-            bg_image=spec.get('bg_image'))
+            bg_image=spec.get('bg_image'),
+            row_overrides=spec.get('row_overrides'))
         st['stats'] = prep.stats
         st['total'] = prep.stats.get('slides_est', 0)
         st['msg'] = f"{prep.stats['groups']} nhóm ảnh → khoảng {prep.stats['slides_est']} slide"

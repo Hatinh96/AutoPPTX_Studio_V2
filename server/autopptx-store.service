@@ -9,6 +9,7 @@ Environment=AP_DATA=/var/lib/autopptx
 Environment=AP_BIND=127.0.0.1
 Environment=AP_PORT=8780
 Environment=AP_URL_PREFIX=/pptx
+Environment=AP_PUBLIC_URL=https://talent.goldenasia.vn/pptx
 Environment=AP_ACCEL_PREFIX=/pptx-store/
 Environment=AP_ACCEL_JOBS=/pptx-jobs/
 Environment=AP_COOKIE_PATH=/pptx/

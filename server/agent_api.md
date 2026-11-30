@@ -37,6 +37,21 @@ lấy từ FILE TỔNG, đóng dấu ngày giờ / địa điểm GPS.
 
 Huỷ: `POST /api/jobs/{id}/cancel`. Danh sách: `GET /api/jobs`. Mỗi người tối đa 3 lần xuất chưa xong.
 
+### Ảnh nằm trên Google Drive / OneDrive: không cần tải ảnh lên
+
+Thay bước 5–7: `POST /api/jobs/{id}/link` `{"link": "<link thư mục>", "start": true}` — máy chủ tự lấy
+ảnh (cả thư mục con) rồi xuất. Link phải chia sẻ **«Bất kỳ ai có liên kết»**. Kiểm tra trước:
+`POST /api/link/list` `{"link": "…"}` → `files[]` (tên ảnh) để gửi tiếp vào `/api/analyze`.
+Link có thể là thư mục, **file nén .zip / .rar / .7z** (máy chủ tự giải nén) hoặc 1 ảnh.
+
+### Tuỳ chỉnh trình bày và sửa chữ (thêm vào thân `POST /api/jobs`)
+
+- `"settings": {"layout.title.color": "#C00000", "layout.font.name": "Tahoma", "fx.position": "top_left",
+  "visible.avatar": false, …}` — danh sách khoá, kiểu, giá trị hiện tại: `GET /api/options?preset_id=…`.
+- `"texts": {"HLBAUCAT": {"Name": "Highlands Bàu Cát", "Address": "…", "GP": 12}}` — sửa chữ trên slide
+  cho lần xuất này (FILE TỔNG không đổi); mã chưa có trong FILE TỔNG thì được bổ sung thông tin.
+- Tính năng chưa có: `POST /api/feedback` `{"text": "…"}` (quản trị xem và phản hồi).
+
 ## Cách nhanh nhất: dòng lệnh (agent có máy / terminal riêng)
 
 Không cần tự viết code gọi API — tải một file Python (chỉ thư viện chuẩn, Python 3.8+):
@@ -67,7 +82,14 @@ lỗi → `{"ok": false, "error": "…"}` và mã thoát 1. Tuỳ chọn khác: 
 
 ## MCP
 
-Agent hỗ trợ MCP (Claude Desktop, Claude Code…) dùng `mcp/autopptx_mcp.py` trong mã nguồn AutoPPTX:
+**MCP từ xa (Gemini, Claude web / Claude.ai, ChatGPT…):** thêm máy chủ MCP / Connector URL
+`https://talent.goldenasia.vn/pptx/mcp` — ứng dụng tự mở trang đăng nhập AutoPPTX (OAuth 2.1 + PKCE,
+đăng ký client tự động). Công cụ: `autopptx_check_link`, `autopptx_export_from_link` (ảnh từ link Drive /
+OneDrive), `autopptx_job_status` (trả `download_url` tải không cần đăng nhập, hết hạn sau 24 giờ),
+`autopptx_check_file_names`, `autopptx_list_presets`, `autopptx_list_filters`… Cũng nhận header
+`Authorization: Bearer apk_…`.
+
+**MCP trên máy** (Claude Desktop, Claude Code…) dùng `mcp/autopptx_mcp.py` trong mã nguồn AutoPPTX:
 công cụ `autopptx_check_photos`, `autopptx_export_report` (tải ảnh từ thư mục máy, chờ xong, lưu PPTX),
 `autopptx_list_presets`, `autopptx_job_status`… Biến môi trường `AUTOPPTX_API_KEY`.
 

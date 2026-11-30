@@ -42,9 +42,11 @@ Biến môi trường:
     GET  /api/admin/stats
     GET  /api/admin/report[?owner=shared|<id>]   đối chiếu mã RP ↔ avatar
 """
+import base64
 import datetime
 import hashlib
 import hmac
+import html
 import io
 import json
 import os
@@ -56,7 +58,9 @@ import sys
 import threading
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
+import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -75,6 +79,8 @@ JOB_KEEP_HOURS = float(os.environ.get('AP_JOB_KEEP_HOURS', '24'))
 DISK_RESERVE_GB = float(os.environ.get('AP_DISK_RESERVE_GB', '5'))
 RENDER_PY = os.environ.get('AP_RENDER_PYTHON') or sys.executable
 URL_PREFIX = os.environ.get('AP_URL_PREFIX', '').strip().rstrip('/')
+# Địa chỉ công khai (vd https://talent.goldenasia.vn/pptx) — cho OAuth / link tải; trống = đoán từ Host.
+PUBLIC_URL = os.environ.get('AP_PUBLIC_URL', '').strip().rstrip('/')
 COOKIE_PATH = os.environ.get('AP_COOKIE_PATH', '/') or '/'
 COOKIE_SECURE = os.environ.get('AP_COOKIE_SECURE', '') == '1'
 AVATAR_MAX_PX = int(os.environ.get('AP_AVATAR_MAX_PX', '1600') or 0)
@@ -288,7 +294,35 @@ CREATE TABLE IF NOT EXISTS jobs (
     msg TEXT NOT NULL DEFAULT '',
     result TEXT                       -- JSON status cuối (files, report, stats)
 );
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    client_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    redirect_uris TEXT NOT NULL DEFAULT '[]',
+    secret_hash TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feature_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
+    text TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+    code_hash TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    redirect_uri TEXT NOT NULL,
+    challenge TEXT NOT NULL,
+    expires REAL NOT NULL
+);
 """
+# Cột thêm sau (DB cũ được bổ sung lúc khởi động).
+MIGRATIONS = (
+    ('api_keys', 'oauth_client', 'TEXT'),     # khoá cấp qua «Kết nối» OAuth (Gemini, Claude web…)
+    ('api_keys', 'refresh_hash', 'TEXT'),
+    ('jobs', 'source', "TEXT NOT NULL DEFAULT ''"),   # '' = web, còn lại = tên khoá / kết nối AI
+)
 
 _write_lock = threading.Lock()
 
@@ -308,6 +342,10 @@ def init_db():
     con = db()
     con.execute('PRAGMA journal_mode=WAL')
     con.executescript(SCHEMA)
+    for table, col, typ in MIGRATIONS:
+        cols = {r[1] for r in con.execute(f'PRAGMA table_info({table})')}
+        if col not in cols:
+            con.execute(f'ALTER TABLE {table} ADD COLUMN {col} {typ}')
     con.commit()
     con.close()
 
@@ -555,7 +593,11 @@ def job_worker():
     import subprocess
     render = os.path.join(HERE, 'render_job.py')
     while True:
-        con = db()
+        try:
+            con = db()
+        except sqlite3.Error:          # thư mục dữ liệu chưa sẵn / đã bị xoá
+            time.sleep(5)
+            continue
         try:
             row = con.execute("SELECT id FROM jobs WHERE state='queued' "
                               'ORDER BY created_ts LIMIT 1').fetchone()
@@ -605,6 +647,7 @@ def job_janitor():
                     con.execute('DELETE FROM jobs WHERE id=?', (r['id'],))
                     con.commit()
             con.close()
+            clean_link_cache()
         except Exception:
             pass
         time.sleep(1800)
@@ -618,8 +661,155 @@ def recover_jobs():
             _rm_photos(r['id'])
         con.execute("UPDATE jobs SET state='failed', msg='Máy chủ khởi động lại khi đang xuất — "
                     "tải ảnh lên và xuất lại.', finished_ts=? WHERE state='running'", (time.time(),))
+        for r in con.execute("SELECT id FROM jobs WHERE state='uploading'").fetchall():
+            if os.path.isfile(os.path.join(job_dir(r['id']), 'link.json.part')):
+                _rm_photos(r['id'])
+                con.execute("UPDATE jobs SET state='failed', msg='Máy chủ khởi động lại khi đang lấy ảnh "
+                            "từ link — xuất lại.', finished_ts=? WHERE id=?", (time.time(), r['id']))
         con.commit()
     con.close()
+
+
+# ═══════════════════════════ lấy ảnh từ link Drive / OneDrive ═══════════════════════════
+_link_busy = set()            # job đang lấy ảnh từ link (không nhận ảnh / bấm xuất tay)
+_IMG_MAGIC = (b'\xff\xd8\xff', b'\x89PNG')
+
+
+def _linkfetch():
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import linkfetch
+    return linkfetch
+
+
+LINK_CACHE_HOURS = 3
+
+
+def link_workdir(link):
+    """Thư mục tạm giải nén file nén của 1 link — «kiểm tra» rồi «xuất» chỉ tải 1 lần."""
+    return os.path.join(DATA, 'linkcache', hashlib.sha256(link.strip().encode('utf-8')).hexdigest()[:24])
+
+
+def clean_link_cache():
+    root = os.path.join(DATA, 'linkcache')
+    t = time.time()
+    for name in (os.listdir(root) if os.path.isdir(root) else []):
+        d = os.path.join(root, name)
+        try:
+            if t - os.path.getmtime(d) > LINK_CACHE_HOURS * 3600:
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def _looks_like_image(b):
+    return b.startswith(_IMG_MAGIC) or (b[:4] == b'RIFF' and b[8:12] == b'WEBP')
+
+
+def link_import(jid, link, start):
+    """Chạy nền: đọc thư mục chia sẻ → tải ảnh vào job → (tuỳ chọn) đưa vào hàng đợi xuất."""
+    from concurrent.futures import ThreadPoolExecutor
+    LF = _linkfetch()
+    con = db()
+    d = job_dir(jid)
+
+    def state():
+        r = con.execute('SELECT state FROM jobs WHERE id=?', (jid,)).fetchone()
+        return r['state'] if r else None
+
+    def update(sql, args):
+        with _write_lock:
+            con.execute(sql, args)
+            con.commit()
+
+    def fail(msg):
+        _rm_photos(jid)
+        update("UPDATE jobs SET state='failed', msg=?, finished_ts=? WHERE id=? AND state='uploading'",
+               (msg[:500], time.time(), jid))
+
+    try:
+        update('UPDATE jobs SET msg=? WHERE id=?', ('Đang đọc danh sách ảnh trong link…', jid))
+        prov, entries = LF.list_photos(link, link_workdir(link))
+        if not entries:
+            return fail('Không có ảnh .jpg/.png/.webp trong link (kể cả thư mục con).')
+        known = sum(e.get('size') or 0 for e in entries)
+        if known > JOB_MAX_GB * 1024 ** 3:
+            return fail(f'Ảnh trong link quá {JOB_MAX_GB:g} GB — chia nhỏ báo cáo.')
+        if shutil.disk_usage(DATA).free - known < DISK_RESERVE_GB * 1024 ** 3:
+            return fail('Máy chủ sắp đầy ổ đĩa — báo quản trị dọn bớt.')
+        lock = threading.Lock()
+        got, errs, stop = {}, [], [False]
+
+        def one(e):
+            if stop[0]:
+                return
+            rel = clean_rel(e['rel'], 'avatars')
+            if not rel:
+                with lock:
+                    errs.append(e['rel'])
+                return
+            try:
+                data = LF.fetch(e)
+            except LF.LinkError as x:
+                with lock:
+                    errs.append(f"{e['rel']} ({x})")
+                return
+            if not _looks_like_image(data):
+                with lock:
+                    errs.append(f"{e['rel']} (không phải ảnh)")
+                return
+            if stop[0]:
+                return
+            atomic_write(os.path.join(d, 'photos', *rel.split('/')), data)
+            with lock:
+                got[rel] = len(data)
+
+        n = len(entries)
+        with ThreadPoolExecutor(6) as ex:
+            for i, _ in enumerate(ex.map(one, entries), 1):
+                if i % 20 == 0 or i == n:
+                    if state() != 'uploading':
+                        stop[0] = True
+                        continue
+                    with lock:
+                        k, b = len(got), sum(got.values())
+                    if b > JOB_MAX_GB * 1024 ** 3:
+                        stop[0] = True
+                    update('UPDATE jobs SET photos=?, bytes=?, msg=? WHERE id=?',
+                           (k, b, f'Đang tải ảnh từ link: {i}/{n}', jid))
+        if state() != 'uploading':
+            return
+        k, b = len(got), sum(got.values())
+        if b > JOB_MAX_GB * 1024 ** 3:
+            return fail(f'Ảnh trong link quá {JOB_MAX_GB:g} GB — chia nhỏ báo cáo.')
+        if not k:
+            return fail('Không tải được ảnh nào từ link: ' + '; '.join(errs[:3]))
+        note = f'Đã lấy {k} ảnh từ link' + (f' (bỏ qua {len(errs)} file lỗi)' if errs else '')
+        with open(os.path.join(d, 'link.json'), 'w', encoding='utf-8') as f:
+            json.dump({'link': link, 'provider': prov, 'photos': k, 'errors': errs[:200]}, f, ensure_ascii=False)
+        if start:
+            update("UPDATE jobs SET photos=?, bytes=?, state='queued', msg=? WHERE id=? AND state='uploading'",
+                   (k, b, note + ' — đang chờ tới lượt xuất…', jid))
+            with _write_lock:
+                r = con.execute('SELECT user_id FROM jobs WHERE id=?', (jid,)).fetchone()
+                audit(con, r['user_id'] if r else None, 'job', f'{jid} {k} ảnh từ link {prov} {b // 1048576} MB')
+                con.commit()
+            _job_wake.set()
+        else:
+            update('UPDATE jobs SET photos=?, bytes=?, msg=? WHERE id=?', (k, b, note + '.', jid))
+    except LF.LinkError as e:
+        fail(str(e))
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        fail(f'Lỗi khi lấy ảnh từ link: {type(e).__name__}')
+    finally:
+        _link_busy.discard(jid)
+        try:
+            os.remove(os.path.join(d, 'link.json.part'))
+        except OSError:
+            pass
+        con.close()
 
 
 def job_public(r, with_result=True):
@@ -657,6 +847,44 @@ def job_meta(jid):
     return {'preset_name': spec.get('preset_name') or '', 'dept': o.get('dept') or '',
             'style': o.get('slide_style') or '', 'channel': o.get('channel_filter') or '',
             'city': o.get('city_filter') or '', 'district': o.get('district_filter') or ''}
+
+
+# ── ai đang làm việc (hiện trên web) ──
+ONLINE_SECONDS = 300
+_presence = {}            # user_id → (lần cuối gọi API, '' = web | tên khoá / kết nối AI)
+_presence_lock = threading.Lock()
+
+
+def touch_presence(uid, via=''):
+    with _presence_lock:
+        _presence[uid] = (time.time(), via or '')
+
+
+def online_users(con):
+    t = time.time()
+    with _presence_lock:
+        live = {uid: v for uid, v in _presence.items() if t - v[0] <= ONLINE_SECONDS}
+    if not live:
+        return []
+    q = ','.join('?' * len(live))
+    names = {r['id']: r for r in con.execute(f'SELECT id, name, email FROM users WHERE id IN ({q})', list(live))}
+    out = []
+    for uid, (ts, via) in sorted(live.items(), key=lambda kv: -kv[1][0]):
+        r = names.get(uid)
+        if r:
+            out.append({'user_id': uid, 'name': r['name'] or r['email'].split('@')[0],
+                        'via': via, 'ago': int(t - ts)})
+    return out
+
+
+def queue_ahead(con, jid):
+    """Tên người có báo cáo đang chạy / chờ trước job này."""
+    rows = con.execute("SELECT j.id, u.name, u.email FROM jobs j LEFT JOIN users u ON u.id=j.user_id "
+                       "WHERE j.state IN ('queued','running') ORDER BY j.created_ts").fetchall()
+    ids = [r['id'] for r in rows]
+    if jid not in ids:
+        return []
+    return [(r['name'] or (r['email'] or '').split('@')[0] or '?') for r in rows[:ids.index(jid)]]
 
 
 def queue_position(con, jid):
@@ -792,6 +1020,11 @@ def openapi_spec():
             '/jobs/{id}/photos/{path}': {'put': op('Tải 1 ảnh lên (thân = byte ảnh)', 'Tên file ảnh phải bắt đầu bằng Code_RP (vd HLBAUCAT_2.jpg); thư mục con được giữ.',
                                                    binary('image/jpeg'), [jid, path_p])},
             '/jobs/{id}/order-list': {'put': op('Tuỳ chọn: list Excel xếp thứ tự slide', body=binary('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), params=[jid])},
+            '/jobs/{id}/link': {'post': op('Thay cho tải ảnh: máy chủ tự lấy ảnh từ link thư mục Google Drive / OneDrive',
+                                           'Link chia sẻ «Bất kỳ ai có liên kết»; lấy cả thư mục con. start=true (mặc định) tự bắt đầu xuất.',
+                                           js({'link': {'type': 'string'}, 'start': {'type': 'boolean'}}, ['link']), [jid])},
+            '/link/list': {'post': op('Liệt kê tên ảnh trong link thư mục (để gửi vào /analyze trước khi xuất)',
+                                      body=js({'link': {'type': 'string'}}, ['link']))},
             '/jobs/{id}/start': {'post': op('Bắt đầu xuất sau khi tải đủ ảnh', params=[jid])},
             '/jobs/{id}/cancel': {'post': op('Huỷ', params=[jid])},
             '/jobs/{id}/files/{name}': {'get': op('Tải file kết quả (PPTX/Excel)', params=[jid, {'name': 'name', 'in': 'path', 'required': True, 'schema': {'type': 'string'}}],
@@ -799,6 +1032,334 @@ def openapi_spec():
         },
     }
 
+
+# ═══════════════════════════ MCP từ xa + OAuth (Gemini, Claude web, ChatGPT…) ═══════════════════════════
+OAUTH_SCOPE = 'autopptx'
+OAUTH_TOKEN_DAYS = 90
+OAUTH_PARAMS = ('response_type', 'client_id', 'redirect_uri', 'state', 'code_challenge',
+                'code_challenge_method', 'scope', 'resource')
+MCP_VERSIONS = ('2025-06-18', '2025-03-26', '2024-11-05')
+_LOOP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_dl_key = None
+
+
+def redirect_ok(uri):
+    """redirect_uri của ứng dụng AI: https://…, hoặc http://localhost cho app máy tính."""
+    try:
+        u = urllib.parse.urlsplit(uri)
+    except ValueError:
+        return False
+    if u.fragment or not u.hostname:
+        return False
+    return u.scheme == 'https' or (u.scheme == 'http' and u.hostname in ('localhost', '127.0.0.1', '::1'))
+
+
+def dl_sign(jid, name, exp):
+    global _dl_key
+    if _dl_key is None:
+        fp = os.path.join(DATA, 'dl_secret.key')
+        try:
+            with open(fp, 'rb') as f:
+                _dl_key = f.read()
+        except OSError:
+            k = secrets.token_bytes(32)
+            try:
+                fd = os.open(fp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, 'wb') as f:
+                    f.write(k)
+                _dl_key = k
+            except FileExistsError:
+                with open(fp, 'rb') as f:
+                    _dl_key = f.read()
+    return hmac.new(_dl_key, f'{jid}\n{name}\n{exp}'.encode('utf-8'), hashlib.sha256).hexdigest()[:40]
+
+
+def dl_url(base, jid, name, exp):
+    return f'{base}/api/dl/{jid}/{urllib.parse.quote(name)}?e={exp}&s={dl_sign(jid, name, exp)}'
+
+
+REMOTE_MCP_INSTRUCTIONS = (
+    'AutoPPTX xuất báo cáo hình ảnh PPTX (Golden Asia) từ ảnh hiện trường. Tên ảnh bắt đầu bằng Code_RP '
+    '(vd HLBAUCAT_1.jpg); máy chủ ghép mã với FILE TỔNG để điền tên, địa chỉ, số màn, avatar. '
+    'Quy trình: người dùng gửi link Google Drive / OneDrive (chia sẻ «Bất kỳ ai có liên kết») tới thư mục ảnh '
+    'hoặc file nén .zip/.rar/.7z → '
+    'autopptx_check_link (báo mã lạ / thiếu avatar) → hỏi người dùng tên báo cáo, mẫu → autopptx_export_from_link → '
+    'autopptx_job_status (wait_seconds=45) tới khi state=done → gửi người dùng download_url. '
+    'Đổi màu chữ, font, vị trí dấu ngày giờ…: autopptx_list_options rồi truyền settings. Sửa chữ trên slide '
+    '(tên, địa chỉ, số màn… của từng mã) hoặc bổ sung mã thiếu trong FILE TỔNG: tham số texts. Muốn tính năng chưa có: '
+    'autopptx_request_feature. Không tự xuất khi người dùng chưa đồng ý.')
+
+_O = lambda required=(), **props: dict({'type': 'object', 'properties': props},
+                                       **({'required': list(required)} if required else {}))
+_T = lambda d: {'type': 'string', 'description': d}
+_B = lambda d: {'type': 'boolean', 'description': d}
+_I = lambda d: {'type': 'integer', 'description': d}
+_LINK = _T('Link chia sẻ Google Drive / OneDrive / SharePoint (quyền «Bất kỳ ai có liên kết»): THƯ MỤC ảnh '
+           '(lấy cả thư mục con), FILE NÉN .zip / .rar / .7z chứa ảnh (máy chủ tự giải nén), hoặc 1 ảnh.')
+REMOTE_TOOLS = [
+    ('autopptx_whoami', 'Tài khoản AutoPPTX đang kết nối và FILE TỔNG đang dùng. Gọi đầu tiên để kiểm tra.',
+     _O(), 'mt_whoami'),
+    ('autopptx_list_presets', 'Danh sách mẫu slide (id dùng cho preset_id, vd builtin:SALESKIT).',
+     _O(), 'mt_presets'),
+    ('autopptx_list_backgrounds', 'Danh sách ảnh nền slide (path dùng cho background).', _O(), 'mt_backgrounds'),
+    ('autopptx_list_filters', 'Kênh / tỉnh / quận có trong FILE TỔNG (giá trị cho channel, city, district).',
+     _O(), 'mt_filters'),
+    ('autopptx_check_link',
+     'Kiểm tra link thư mục ảnh TRƯỚC khi xuất: số ảnh, số slide, mã không có trong FILE TỔNG, mã ghép gần đúng, '
+     'mã thiếu avatar. Không xuất gì.',
+     _O(['link'], link=_LINK, preset_id=_T('Mẫu slide (tuỳ chọn)')), 'mt_check_link'),
+    ('autopptx_check_file_names',
+     'Kiểm tra danh sách TÊN file ảnh (không cần ảnh): mã không có trong FILE TỔNG, mã thiếu avatar, số slide.',
+     _O(['file_names'], file_names={'type': 'array', 'items': {'type': 'string'},
+                                    'description': 'Tên file ảnh, vd ["HLBAUCAT_1.jpg", "PLHOANGDIEU_2.jpg"]'},
+        preset_id=_T('Mẫu slide (tuỳ chọn)')), 'mt_check_names'),
+    ('autopptx_export_from_link',
+     'Xuất báo cáo PPTX từ link thư mục ảnh: máy chủ tự tải ảnh từ link, dựng slide (avatar, bảng thông tin, '
+     'đóng dấu ngày giờ/địa điểm) và trả link tải. Chạy nền vài phút — theo dõi bằng autopptx_job_status.',
+     _O(['link', 'title'], link=_LINK,
+        title=_T('Tên báo cáo / tên file PPTX, vd «Báo cáo CF W48»'),
+        preset_id=_T('Mẫu slide từ autopptx_list_presets; bỏ trống = mẫu mặc định «Báo cáo»'),
+        background=_T('path ảnh nền từ autopptx_list_backgrounds (tuỳ chọn)'),
+        channel=_T('Chỉ xuất kênh này (tuỳ chọn, xem autopptx_list_filters)'),
+        city=_T('Chỉ xuất tỉnh/thành này (tuỳ chọn)'),
+        district=_T('Chỉ xuất quận/huyện này (tuỳ chọn)'),
+        per_slide=_I('Số ảnh mỗi slide 1–9 (tuỳ chọn, mặc định theo mẫu)'),
+        slides_per_file=_I('Tách file mỗi N slide, vd 200 (0 = một file)'),
+        stamp_datetime=_B('Đóng dấu ngày giờ chụp lên ảnh'),
+        stamp_location=_B('In địa điểm theo GPS của ảnh'),
+        minimap=_B('Mini-map góc ảnh'),
+        text_color=_T('Màu chữ chung #RRGGBB (tuỳ chọn)'),
+        title_color=_T('Màu tiêu đề #RRGGBB (tuỳ chọn)'),
+        stamp_color=_T('Màu chữ dấu ngày giờ #RRGGBB (tuỳ chọn)'),
+        font=_T('Font chữ, vd Arial, Tahoma (tuỳ chọn)'),
+        watermark=_T('Chữ watermark chìm trên ảnh (tuỳ chọn)'),
+        settings=_T('Tuỳ chọn khác dạng JSON {key: giá trị}, key lấy từ autopptx_list_options, '
+                    'vd {"layout.title.size": 28, "fx.position": "top_left", "visible.avatar": false}'),
+        texts=_T('Sửa CHỮ trên slide cho lần xuất này (FILE TỔNG không đổi), JSON {Code_RP: {cột: giá trị}}. '
+                 'Cột: Name, Address, District, City, Channel, Location, Note, Size, LCD, DP, DS, GP, GP_Inside, '
+                 'GP_Ground, GP_Parking, TrafficDay, TrafficWeek… Mã chưa có trong FILE TỔNG thì thêm thông tin '
+                 'mới, vd {"HLBAUCAT": {"Name": "Highlands Bàu Cát", "Address": "12 Bàu Cát, Tân Bình"}}')),
+     'mt_export_link'),
+    ('autopptx_list_options',
+     'Mọi tuỳ chọn trình bày AI được đổi khi xuất (màu chữ, font, cỡ chữ, căn lề, ẩn/hiện phần, vị trí / màu / '
+     'định dạng dấu ngày giờ, watermark, mini-map, khổ slide, thứ tự, tách file…) kèm giá trị hiện tại của mẫu. '
+     'Dùng key trong settings của autopptx_export_from_link.',
+     _O(preset_id=_T('Mẫu để xem giá trị hiện tại (tuỳ chọn)')), 'mt_options'),
+    ('autopptx_request_feature',
+     'Gửi đề xuất tính năng mới / góp ý cho quản trị AutoPPTX khi người dùng muốn thứ chưa có trong '
+     'autopptx_list_options (vd thêm cột thông tin, kiểu slide mới).',
+     _O(['description'], description=_T('Mô tả rõ tính năng / lỗi người dùng muốn')), 'mt_feature'),
+    ('autopptx_job_status',
+     'Trạng thái một lần xuất; khi state=done có files[].download_url (tải không cần đăng nhập, hết hạn sau 24 giờ).',
+     _O(['job_id'], job_id=_T('job_id từ autopptx_export_from_link'),
+        wait_seconds=_I('Chờ tối đa bấy nhiêu giây cho tới khi xong (0–50, nên dùng 45)')), 'mt_job_status'),
+    ('autopptx_list_jobs', '20 lần xuất gần nhất của tài khoản (kèm link tải nếu còn hạn).', _O(), 'mt_list_jobs'),
+    ('autopptx_cancel_job', 'Huỷ lần xuất đang lấy ảnh / chờ / chạy.',
+     _O(['job_id'], job_id=_T('job_id')), 'mt_cancel'),
+]
+REMOTE_TOOLS_BY_NAME = {t[0]: t for t in REMOTE_TOOLS}
+
+# ═══════════════════════════ tuỳ chọn trình bày cho AI agent ═══════════════════════════
+# (khoá dạng chấm, kiểu, mô tả, ràng buộc). Chỉ các tuỳ chọn trình bày an toàn: KHÔNG có các mục
+# sửa / giả ngày giờ hoặc GPS của ảnh (fix_date, random_*, simulate_*) — ảnh báo cáo phải đúng thật.
+_POS = ['bottom_right', 'bottom_left', 'top_right', 'top_left']
+STYLE_OPTIONS = [
+    ('layout.font.name', 'text', 'Font chữ chung (tiêu đề, bảng thông tin) — PowerPoint của người xem '
+                                 'phải có font này; nên dùng Arial, Tahoma, Segoe UI, Times New Roman', None),
+    ('layout.font.color', 'color', 'Màu chữ chung (#RRGGBB)', None),
+    ('layout.font.bold', 'bool', 'Chữ đậm', None),
+    ('layout.font.italic', 'bool', 'Chữ nghiêng', None),
+    ('layout.title.color', 'color', 'Màu tiêu đề (tên điểm); trống = màu chữ chung', None),
+    ('layout.title.size', 'number', 'Cỡ chữ tiêu đề (pt)', (8, 60)),
+    ('layout.title.align', 'choice', 'Căn tiêu đề', ['left', 'center', 'right']),
+    ('layout.title.upper', 'bool', 'VIẾT HOA tiêu đề', None),
+    ('layout.title.font', 'text', 'Font riêng cho tiêu đề (trống = font chung)', None),
+    ('layout.info.size', 'number', 'Cỡ chữ bảng thông tin (pt)', (6, 40)),
+    ('layout.info.accent_color', 'color', 'Màu nhấn bảng thông tin (nhãn, đường kẻ); trống = mặc định', None),
+    ('layout.info.align', 'choice', 'Căn chữ bảng thông tin', ['left', 'center', 'right']),
+    ('layout.info.font', 'text', 'Font riêng cho bảng thông tin (trống = font chung)', None),
+    ('layout.channel.color', 'color', 'Màu dòng kênh (góc dưới slide)', None),
+    ('layout.channel.size', 'number', 'Cỡ chữ dòng kênh (pt)', (6, 40)),
+    ('layout.image.fit_mode', 'choice', 'fill = ảnh lấp đầy khung (cắt mép), fit = vừa khung (không cắt)',
+     ['fill', 'fit']),
+    ('layout.image.gap', 'number', 'Khoảng cách giữa các ảnh (inch)', (0, 1)),
+    ('channel_enabled', 'bool', 'Hiện dòng kênh', None),
+    ('channel_template', 'text', 'Nội dung dòng kênh; {channel} = tên kênh, vd «Report {channel} 2026»', None),
+    ('visible.image', 'bool', 'Hiện ảnh hiện trường', None),
+    ('visible.avatar', 'bool', 'Hiện avatar điểm', None),
+    ('visible.title', 'bool', 'Hiện tiêu đề', None),
+    ('visible.info', 'bool', 'Hiện bảng thông tin', None),
+    ('visible.channel', 'bool', 'Hiện dòng kênh', None),
+    ('slide_size', 'choice', 'Khổ slide', ['16:9', '4:3']),
+    ('sort_mode', 'choice', 'Thứ tự điểm: city = theo tỉnh Bắc → Nam; list = theo thứ tự FILE TỔNG', ['city', 'list']),
+    ('split_export_by', 'choice', 'Tách thành nhiều file theo tỉnh / quận', ['none', 'city', 'district']),
+    ('n_per_slide', 'int', 'Số ảnh mỗi slide (0 = theo mẫu)', (0, 9)),
+    ('slides_per_file', 'int', 'Tách file mỗi N slide (0 = một file)', (0, 2000)),
+    ('write_checklist', 'bool', 'Kèm file Excel checklist', None),
+    ('store_index', 'bool', 'Kèm file Excel danh sách điểm', None),
+    ('qty_show.LCD', 'bool', 'Tính màn LCD vào Quantity', None),
+    ('qty_show.DP', 'bool', 'Tính DP vào Quantity', None),
+    ('qty_show.DS', 'bool', 'Tính DS vào Quantity', None),
+    ('qty_show.GP', 'bool', 'Tính GP vào Quantity', None),
+    ('fx.use_timestamp', 'bool', 'Đóng dấu ngày giờ chụp (EXIF thật của ảnh)', None),
+    ('fx.text_color', 'color', 'Màu chữ dấu ngày giờ / địa điểm', None),
+    ('fx.font_scale', 'number', 'Cỡ chữ dấu ngày giờ (% chiều cao ảnh)', (1, 12)),
+    ('fx.position', 'choice', 'Vị trí dấu ngày giờ', _POS),
+    ('fx.display_mode', 'choice', 'Nội dung dấu', ['Ngày + Giờ', 'Chỉ ngày', 'Chỉ giờ']),
+    ('fx.date_format', 'choice', 'Định dạng ngày', ['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD', 'YYYY/MM/DD']),
+    ('fx.time_format', 'choice', 'Định dạng giờ', ['24h', '24h + giây', '12h AM/PM', '12h + giây']),
+    ('fx.add_background', 'bool', 'Nền mờ sau chữ dấu', None),
+    ('fx.bg_opacity', 'int', 'Độ đậm nền sau chữ dấu (%)', (0, 100)),
+    ('fx.shadow', 'bool', 'Đổ bóng chữ dấu', None),
+    ('fx.line_spacing', 'number', 'Giãn dòng chữ dấu', (0.8, 3)),
+    ('fx.stamp_margin_pct', 'number', 'Lề chữ dấu (% cạnh ảnh)', (0, 20)),
+    ('fx.stamp_location', 'bool', 'In địa điểm theo GPS thật của ảnh', None),
+    ('fx.show_gps', 'bool', 'In toạ độ GPS', None),
+    ('fx.minimap', 'bool', 'Mini-map góc ảnh (theo GPS thật)', None),
+    ('fx.minimap_opacity', 'int', 'Độ đậm mini-map (%)', (0, 100)),
+    ('fx.watermark', 'text', 'Chữ watermark chìm trên ảnh (trống = không có)', None),
+    ('fx.auto_enhance', 'bool', 'Tự tăng sáng / tương phản ảnh', None),
+]
+STYLE_BY_KEY = {o[0]: o for o in STYLE_OPTIONS}
+_COLOR_RE = re.compile(r'^#?([0-9A-Fa-f]{6})$')
+
+
+def _dot_get(d, path):
+    for k in path.split('.'):
+        if not isinstance(d, dict) or k not in d:
+            return None
+        d = d[k]
+    return d
+
+
+_NUM_FIELDS = ('DP', 'LCD', 'GP', 'GP_Inside', 'GP_Ground', 'GP_Facilities', 'GP_Parking', 'GP_Study',
+               'GP_Floor', 'DS', 'DPS', 'DPF', 'LED', 'TrafficDay', 'TrafficWeek')
+
+
+def clean_texts(texts):
+    """{Code_RP: {cột: giá trị}} người dùng / AI sửa chữ cho 1 lần xuất → đã kiểm tra."""
+    if isinstance(texts, str):
+        try:
+            texts = json.loads(texts or '{}')
+        except ValueError:
+            raise ValueError('texts phải là JSON object, vd {"HLBAUCAT": {"Name": "Highlands Bàu Cát"}}') from None
+    if not isinstance(texts, dict):
+        raise ValueError('texts phải là object {Code_RP: {cột: giá trị}}')
+    if len(texts) > 3000:
+        raise ValueError('Tối đa 3000 mã mỗi lần xuất.')
+    allowed = _pipeline().TEXT_OVERRIDE_FIELDS
+    out, errs = {}, []
+    for code, fields in texts.items():
+        c = re.sub(r'\s+', '', str(code or '')).upper()
+        if not re.fullmatch(r'[A-Z0-9_.\-]{2,80}', c) or not isinstance(fields, dict):
+            errs.append(f'mã «{code}» không hợp lệ')
+            continue
+        row = {}
+        for k, v in fields.items():
+            if k not in allowed:
+                errs.append(f'{c}: không sửa được cột «{k}» (được: {", ".join(allowed)})')
+                continue
+            if k in _NUM_FIELDS:
+                try:
+                    v = float(str(v).replace(',', '')) if str(v).strip() else 0
+                    v = int(v) if v == int(v) else v
+                except ValueError:
+                    errs.append(f'{c}.{k}: cần số')
+                    continue
+            else:
+                v = re.sub(r'[\x00-\x1f]+', ' ', str(v if v is not None else '')).strip()[:300]
+            row[k] = v
+        if row:
+            out[c] = row
+    if errs:
+        raise ValueError('Sửa chữ không hợp lệ: ' + '; '.join(errs[:8]))
+    return out
+
+
+def style_catalog(preset):
+    """Danh sách tuỳ chọn + giá trị hiện tại của mẫu (cho autopptx_list_options)."""
+    P = _pipeline()
+    layout, opts = P.resolve_preset(preset)
+    out = []
+    for key, typ, desc, extra in STYLE_OPTIONS:
+        cur = _dot_get({'layout': layout}, key) if key.startswith('layout.') else _dot_get(opts, key)
+        o = {'key': key, 'type': typ, 'desc': desc, 'current': cur}
+        if typ == 'choice':
+            o['choices'] = extra
+        elif extra:
+            o['min'], o['max'] = extra
+        out.append(o)
+    return out
+
+
+def _coerce_style(key, v):
+    typ, extra = STYLE_BY_KEY[key][1], STYLE_BY_KEY[key][3]
+    if typ == 'color':
+        s = str(v or '').strip()
+        if s == '' and key in ('layout.title.color', 'layout.info.accent_color', 'layout.channel.color'):
+            return ''
+        m = _COLOR_RE.match(s)
+        if not m:
+            raise ValueError('cần mã màu #RRGGBB, vd #FF0000')
+        return '#' + m.group(1).upper()
+    if typ == 'bool':
+        if isinstance(v, bool):
+            return v
+        s = str(v).strip().lower()
+        if s in ('true', '1', 'yes', 'có', 'bật', 'on'):
+            return True
+        if s in ('false', '0', 'no', 'không', 'tắt', 'off'):
+            return False
+        raise ValueError('cần true/false')
+    if typ in ('int', 'number'):
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            raise ValueError('cần số') from None
+        if extra and not extra[0] <= n <= extra[1]:
+            raise ValueError(f'trong khoảng {extra[0]}–{extra[1]}')
+        return int(round(n)) if typ == 'int' else round(n, 3)
+    if typ == 'choice':
+        if v not in extra:
+            raise ValueError('chọn một trong ' + ', '.join(map(str, extra)))
+        return v
+    s = re.sub(r'[\x00-\x1f]+', ' ', str(v if v is not None else '')).strip()
+    if len(s) > 120:
+        raise ValueError('tối đa 120 ký tự')
+    return s
+
+
+def apply_style(preset, settings):
+    """Áp {khoá chấm: giá trị} vào preset {'layout','opts'}. Sai khoá / giá trị → ValueError ghi rõ."""
+    if isinstance(settings, str):
+        try:
+            settings = json.loads(settings or '{}')
+        except ValueError:
+            raise ValueError('settings phải là JSON object, vd {"layout.title.color": "#FF0000"}') from None
+    if not isinstance(settings, dict):
+        raise ValueError('settings phải là object {khoá: giá trị}')
+    errs = []
+    for key, v in settings.items():
+        if key not in STYLE_BY_KEY:
+            errs.append(f'«{key}»: không có tuỳ chọn này (xem autopptx_list_options)')
+            continue
+        try:
+            val = _coerce_style(key, v)
+        except ValueError as e:
+            errs.append(f'«{key}»: {e}')
+            continue
+        parts = key.split('.')
+        d = preset.setdefault('layout', {}) if parts[0] == 'layout' else preset.setdefault('opts', {})
+        if parts[0] == 'layout':
+            parts = parts[1:]
+        for k in parts[:-1]:
+            if not isinstance(d.get(k), dict):
+                d[k] = {}
+            d = d[k]
+        d[parts[-1]] = val
+    if errs:
+        raise ValueError('Tuỳ chọn không hợp lệ: ' + '; '.join(errs[:10]))
+    return preset
 
 # ═══════════════════════════ chặn dò mật khẩu ═══════════════════════════
 _fail_lock = threading.Lock()
@@ -934,13 +1495,18 @@ class Handler(BaseHTTPRequestHandler):
         tok, via_cookie = self.token()
         u = None
         self.via_key = None
+        self.via_key_name = ''
         if tok.startswith(API_KEY_PREFIX) and not via_cookie:
             kh = sha256_bytes(tok.encode())
             row = con.execute(
-                'SELECT k.id AS key_id, k.last_used_ts, u.* FROM api_keys k JOIN users u ON u.id=k.user_id '
+                'SELECT k.id AS key_id, k.name AS key_name, k.last_used_ts, u.* FROM api_keys k '
+                'JOIN users u ON u.id=k.user_id '
                 'WHERE k.key_hash=? AND k.revoked_at IS NULL', (kh,)).fetchone()
             if row and not row['disabled']:
                 self.via_key = row['key_id']
+                self.via_key_name = row['key_name']
+                if self.headers.get('User-Agent') != 'autopptx-remote-mcp':   # gọi vòng của MCP: đã đếm
+                    touch_presence(row['id'], row['key_name'])
                 t = time.time()
                 if t - (row['last_used_ts'] or 0) > 600:   # ghi tối đa 1 lần/10 phút
                     with _write_lock:
@@ -968,6 +1534,7 @@ class Handler(BaseHTTPRequestHandler):
             if required:
                 raise ApiError(401, 'Phiên đăng nhập đã hết. Đăng nhập lại.')
             return None
+        touch_presence(u['id'])
         # Cookie chỉ dùng cho trang quản trị; yêu cầu ghi phải kèm header riêng (chống CSRF).
         if via_cookie and self.command not in ('GET', 'HEAD') \
                 and self.headers.get('X-Requested-With') != 'autopptx':
@@ -995,6 +1562,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self.route()
 
+    def do_OPTIONS(self):
+        self.route()
+
+    def end_headers(self):
+        if getattr(self, '_cors', False):
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Access-Control-Expose-Headers', 'WWW-Authenticate, Mcp-Session-Id')
+        super().end_headers()
+
     def route(self):
         raw_path = self.path
         # nginx chuyển nguyên URI (không viết lại, để giữ đúng tên file tiếng Việt);
@@ -1008,8 +1584,22 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.unquote(url.path)
         q = dict(urllib.parse.parse_qsl(url.query))
         m = self.command
+        self._cors = False
         con = db()
         try:
+            # MCP từ xa + OAuth (Gemini, Claude web, ChatGPT… gọi từ máy chủ của họ)
+            if path.startswith('/.well-known/') or path.startswith('/oauth/') \
+                    or path in ('/mcp', '/mcp/'):
+                self._cors = True
+                if m == 'OPTIONS':
+                    return self.send_preflight()
+                if path.startswith('/.well-known/'):
+                    return self.oauth_metadata(path)
+                if path.startswith('/oauth/'):
+                    return self.oauth_route(con, path[len('/oauth'):])
+                return self.mcp_http(con)
+            if m == 'OPTIONS':
+                raise ApiError(405, 'Phương thức không hỗ trợ.')
             if path in ('/', '/index.html') and m in ('GET', 'HEAD'):
                 return self.serve_ui('editor.html')
             if path in ('/admin', '/quick') and m in ('GET', 'HEAD'):
@@ -1047,6 +1637,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_login(con)
             if p == '/logout' and m == 'POST':
                 return self.api_logout(con)
+            mm = re.match(r'^/dl/([a-z0-9]{16})/([^/]+)$', p)
+            if mm and m in ('GET', 'HEAD'):
+                return self.signed_download(con, mm.group(1), mm.group(2), q)
             u = self.current_user(con)
             if self.via_key and key_blocked(p):
                 raise ApiError(403, 'Khoá API không dùng được cho việc này — đăng nhập web để làm.')
@@ -1079,6 +1672,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_presets(con, u, p[len('/presets'):])
             if p == '/jobs' or p.startswith('/jobs/'):
                 return self.api_jobs(con, u, p[len('/jobs'):], q)
+            if p == '/link/list' and m == 'POST':
+                return self.api_link_list()
+            if p == '/activity' and m == 'GET':
+                return self.api_activity(con, u)
+            if p == '/options' and m == 'GET':
+                return self.send_json({'ok': True, 'options': style_catalog(
+                    self.load_preset(con, u, q.get('preset_id')))})
+            if p == '/feedback' and m == 'POST':
+                return self.api_feedback(con, u)
             if p.startswith('/admin/'):
                 self.need_admin(u)
                 return self.api_admin(con, u, p[6:], q)
@@ -1471,9 +2073,11 @@ class Handler(BaseHTTPRequestHandler):
         if sub == '' and m == 'GET':
             out = job_public(r)
             if r['state'] == 'queued':
-                pos = queue_position(con, jid)
-                if pos > 0:
-                    out['msg'] = f'Đang chờ: còn {pos} báo cáo phía trước.'
+                ahead = queue_ahead(con, jid)
+                if ahead:
+                    who = ', '.join(dict.fromkeys(ahead))
+                    out['msg'] = f'Đang chờ: còn {len(ahead)} báo cáo phía trước ({who}).'
+                    out['queue_ahead'] = ahead
             return self.send_json({'ok': True, 'job': out})
         if sub == '/settings' and m == 'GET':
             try:
@@ -1492,6 +2096,22 @@ class Handler(BaseHTTPRequestHandler):
                 con.execute('DELETE FROM jobs WHERE id=?', (jid,))
                 con.commit()
             return self.send_json({'ok': True})
+        if sub == '/link' and m == 'POST':
+            if r['state'] != 'uploading' or r['photos'] or jid in _link_busy:
+                raise ApiError(400, 'Chỉ lấy ảnh từ link cho lần xuất mới tạo, chưa có ảnh.')
+            body = self.read_json()
+            try:
+                link = _linkfetch().normalize(body.get('link'))
+            except _linkfetch().LinkError as e:
+                raise ApiError(400, str(e))
+            _link_busy.add(jid)
+            with open(os.path.join(d, 'link.json.part'), 'w', encoding='utf-8') as f:
+                json.dump({'link': link}, f)
+            threading.Thread(target=link_import, args=(jid, link, body.get('start', True) is not False),
+                             daemon=True, name=f'link-{jid}').start()
+            return self.send_json({'ok': True, 'msg': 'Đang lấy ảnh từ link…'})
+        if jid in _link_busy and m in ('PUT', 'POST') and sub != '/cancel':
+            raise ApiError(400, 'Đang lấy ảnh từ link — chờ xong hoặc huỷ.')
         if sub.startswith('/photos/') and m == 'PUT':
             if r['state'] != 'uploading':
                 raise ApiError(400, 'Lần xuất này đã bắt đầu — không nhận thêm ảnh.')
@@ -1647,6 +2267,17 @@ class Handler(BaseHTTPRequestHandler):
                     preset['opts'][k] = {**(preset['opts'].get(k) or {}), **v}
                 else:
                     preset['opts'][k] = v
+        if d.get('settings'):
+            try:
+                apply_style(preset, d['settings'])
+            except ValueError as e:
+                raise ApiError(400, str(e))
+        row_overrides = None
+        if d.get('texts'):
+            try:
+                row_overrides = clean_texts(d['texts'])
+            except ValueError as e:
+                raise ApiError(400, str(e))
         bg_image = None
         bg = str(d.get('background') or '').strip()
         if bg:
@@ -1666,14 +2297,15 @@ class Handler(BaseHTTPRequestHandler):
         spec = {'preset': preset, 'bg_image': bg_image, 'bg_rel': bg or '',
                 'avatar_dir': os.path.join(STORE, 'avatars'),
                 'preset_name': str(d.get('preset_name') or '')[:80],
-                'out_name': safe + '.pptx', 'excel_name': row['file_name'], 'user': u['email']}
+                'out_name': safe + '.pptx', 'excel_name': row['file_name'], 'user': u['email'],
+                'row_overrides': row_overrides}
         with open(os.path.join(jd, 'job.json'), 'w', encoding='utf-8') as f:
             json.dump(spec, f, ensure_ascii=False)
         t = time.time()
         with _write_lock:
-            con.execute("INSERT INTO jobs (id, user_id, title, state, created_at, created_ts, msg) "
-                        "VALUES (?,?,?,'uploading',?,?,'Đang tải ảnh lên…')",
-                        (jid, u['id'], title, now_iso(), t))
+            con.execute("INSERT INTO jobs (id, user_id, title, state, created_at, created_ts, msg, source) "
+                        "VALUES (?,?,?,'uploading',?,?,'Đang tải ảnh lên…',?)",
+                        (jid, u['id'], title, now_iso(), t, (self.via_key_name or '')[:60] if self.via_key else ''))
             con.commit()
         self.send_json({'ok': True, 'id': jid, 'excel': self.excel_public(row),
                         'max_gb': JOB_MAX_GB})
@@ -1746,6 +2378,608 @@ class Handler(BaseHTTPRequestHandler):
         with open(full, 'rb') as f:
             shutil.copyfileobj(f, self.wfile, 1 << 16)
 
+    def api_activity(self, con, u):
+        """Ai đang online, ai đang xuất báo cáo gì (kể cả qua AI agent) — cho thanh «Đang làm việc»."""
+        t = time.time()
+        rows = con.execute(
+            "SELECT j.*, us.name AS uname, us.email AS uemail FROM jobs j LEFT JOIN users us ON us.id=j.user_id "
+            "WHERE j.state IN ('uploading','queued','running') OR (j.state='done' AND j.finished_ts > ?) "
+            'ORDER BY j.created_ts', (t - 900,)).fetchall()
+        jobs, qpos = [], 0
+        for r in rows:
+            d = {'user': r['uname'] or (r['uemail'] or '').split('@')[0], 'mine': r['user_id'] == u['id'],
+                 'title': r['title'], 'state': r['state'], 'source': r['source'] or '',
+                 'photos': r['photos'], 'since': int(t - r['created_ts'])}
+            if r['state'] == 'running':
+                st = read_status(r['id'])
+                d.update({'done': st.get('done', 0), 'total': st.get('total', 0)})
+            elif r['state'] == 'queued':
+                qpos += 1
+                d['queue'] = qpos
+            elif r['state'] == 'uploading':
+                d['msg'] = r['msg']
+            else:
+                d['ago'] = int(t - (r['finished_ts'] or t))
+            if d['mine']:
+                d['id'] = r['id']
+            jobs.append(d)
+        return self.send_json({'ok': True, 'online': online_users(con), 'jobs': jobs, 'me': u['id']})
+
+    def api_feedback(self, con, u):
+        """Góp ý / đề xuất tính năng (AI agent gửi thay người dùng) — quản trị xem ở /api/admin/requests."""
+        d = self.read_json()
+        text = re.sub(r'[\x00-\x08\x0b-\x1f]+', ' ', str(d.get('text') or '')).strip()[:2000]
+        if len(text) < 5:
+            raise ApiError(400, 'Mô tả tính năng / góp ý (ít nhất vài từ).')
+        since = (datetime.datetime.now(datetime.timezone.utc)
+                 - datetime.timedelta(days=1)).replace(microsecond=0).isoformat()
+        with _write_lock:
+            n = con.execute('SELECT COUNT(*) FROM feature_requests WHERE user_id=? AND created_at > ?',
+                            (u['id'], since)).fetchone()[0]
+            if n >= 30:
+                raise ApiError(429, 'Đã gửi nhiều góp ý hôm nay — thử lại mai.')
+            cur = con.execute('INSERT INTO feature_requests (user_id, text, source, created_at) VALUES (?,?,?,?)',
+                              (u['id'], text, 'agent' if self.via_key else 'web', now_iso()))
+            con.commit()
+        return self.send_json({'ok': True, 'id': cur.lastrowid,
+                               'msg': 'Đã ghi đề xuất — quản trị AutoPPTX sẽ xem và phản hồi.'})
+
+    # ── lấy ảnh từ link ──
+    def api_link_list(self):
+        d = self.read_json()
+        LF = _linkfetch()
+        try:
+            link = LF.normalize(d.get('link'))
+            prov, entries = LF.list_photos(link, link_workdir(link))
+        except LF.LinkError as e:
+            raise ApiError(400, str(e))
+        return self.send_json({'ok': True, 'provider': prov, 'count': len(entries),
+                               'files': [e['rel'] for e in entries],
+                               'size': sum(e.get('size') or 0 for e in entries)})
+
+    # ── link tải có chữ ký: AI agent đưa người dùng bấm tải, không cần đăng nhập ──
+    def signed_download(self, con, jid, name, q):
+        name = os.path.basename(name)
+        try:
+            exp = int(q.get('e') or 0)
+        except ValueError:
+            exp = 0
+        if exp < time.time() or not hmac.compare_digest(dl_sign(jid, name, exp), str(q.get('s') or '')):
+            raise ApiError(403, 'Link tải đã hết hạn hoặc không đúng.')
+        r = con.execute("SELECT * FROM jobs WHERE id=? AND state='done'", (jid,)).fetchone()
+        res = json.loads((r['result'] if r else None) or '{}')
+        if not r or name not in {f['name'] for f in res.get('files') or []}:
+            raise ApiError(404, f'Không còn file này (kết quả chỉ giữ {JOB_KEEP_HOURS:g} giờ).')
+        ext = os.path.splitext(name)[1].lower()
+        ctype = ('application/vnd.openxmlformats-officedocument.presentationml.presentation'
+                 if ext == '.pptx' else CTYPES.get(ext, 'application/octet-stream'))
+        return self.send_path(os.path.join(job_dir(jid), 'out', name),
+                              (ACCEL_JOBS.rstrip('/') + f'/{jid}/out/' + urllib.parse.quote(name))
+                              if ACCEL_JOBS else '', ctype, name)
+
+    def public_base(self):
+        if PUBLIC_URL:
+            return PUBLIC_URL
+        host = (self.headers.get('Host') or f'127.0.0.1:{PORT}').strip()
+        scheme = 'http' if host.split(':')[0] in ('127.0.0.1', 'localhost') else 'https'
+        return f'{scheme}://{host}{URL_PREFIX}'
+
+    # ── OAuth 2.1 cho «kết nối» MCP từ xa ──
+    def send_preflight(self):
+        self.send_response(204)
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept, '
+                                                         'Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID')
+        self.send_header('Access-Control-Max-Age', '86400')
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+    def oauth_metadata(self, path):
+        if self.command not in ('GET', 'HEAD'):
+            raise ApiError(405, 'Phương thức không hỗ trợ.')
+        base = self.public_base()
+        kind = (path.split('/') + ['', ''])[2]
+        if kind == 'oauth-protected-resource':
+            return self.send_json({
+                'resource': base + '/mcp', 'authorization_servers': [base],
+                'bearer_methods_supported': ['header'], 'scopes_supported': [OAUTH_SCOPE],
+                'resource_name': 'AutoPPTX', 'resource_documentation': base + '/api/agent'})
+        if kind in ('oauth-authorization-server', 'openid-configuration'):
+            return self.send_json({
+                'issuer': base,
+                'authorization_endpoint': base + '/oauth/authorize',
+                'token_endpoint': base + '/oauth/token',
+                'registration_endpoint': base + '/oauth/register',
+                'response_types_supported': ['code'],
+                'grant_types_supported': ['authorization_code', 'refresh_token'],
+                'code_challenge_methods_supported': ['S256'],
+                'token_endpoint_auth_methods_supported': ['none', 'client_secret_post', 'client_secret_basic'],
+                'scopes_supported': [OAUTH_SCOPE],
+                'service_documentation': base + '/api/agent'})
+        raise ApiError(404, 'Không có trang này.')
+
+    def oauth_route(self, con, rest):
+        m = self.command
+        if rest == '/register' and m == 'POST':
+            return self.oauth_register(con)
+        if rest == '/authorize' and m in ('GET', 'POST'):
+            return self.oauth_authorize(con)
+        if rest == '/token' and m == 'POST':
+            return self.oauth_token(con)
+        raise ApiError(404, 'Không có trang này.')
+
+    def oauth_error(self, status, err, desc):
+        return self.send_json({'error': err, 'error_description': desc}, status=status)
+
+    def oauth_register(self, con):
+        try:
+            d = self.read_json()
+        except ApiError:
+            return self.oauth_error(400, 'invalid_client_metadata', 'JSON không hợp lệ.')
+        uris = d.get('redirect_uris')
+        if not isinstance(uris, list) or not 0 < len(uris) <= 10 \
+                or not all(isinstance(x, str) and redirect_ok(x) for x in uris):
+            return self.oauth_error(400, 'invalid_redirect_uri',
+                                    'redirect_uris phải là https:// (hoặc http://localhost).')
+        name = re.sub(r'\s+', ' ', str(d.get('client_name') or '')).strip()[:60] or 'AI agent'
+        method = d.get('token_endpoint_auth_method') or 'none'
+        if method not in ('none', 'client_secret_post', 'client_secret_basic'):
+            method = 'none'
+        cid = 'apc_' + secrets.token_urlsafe(18)
+        secret = 'aps_' + secrets.token_urlsafe(32) if method != 'none' else None
+        with _write_lock:
+            con.execute('INSERT INTO oauth_clients (client_id, name, redirect_uris, secret_hash, created_at) '
+                        'VALUES (?,?,?,?,?)',
+                        (cid, name, json.dumps(uris), sha256_bytes(secret.encode()) if secret else None, now_iso()))
+            con.commit()
+        out = {'client_id': cid, 'client_name': name, 'redirect_uris': uris,
+               'grant_types': ['authorization_code', 'refresh_token'], 'response_types': ['code'],
+               'token_endpoint_auth_method': method, 'client_id_issued_at': int(time.time()),
+               'scope': OAUTH_SCOPE}
+        if secret:
+            out.update({'client_secret': secret, 'client_secret_expires_at': 0})
+        return self.send_json(out, status=201)
+
+    def oauth_authorize(self, con):
+        if self.command == 'POST':
+            raw = self.read_body(limit=16 * 1024).decode('utf-8', 'replace')
+            form = dict(urllib.parse.parse_qsl(raw, keep_blank_values=True))
+        else:
+            form = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query, keep_blank_values=True))
+        P = {k: str(form.get(k) or '')[:2000] for k in OAUTH_PARAMS}
+        client = con.execute('SELECT * FROM oauth_clients WHERE client_id=?', (P['client_id'],)).fetchone() \
+            if P['client_id'] else None
+        if not P['client_id'] or not redirect_ok(P['redirect_uri']) \
+                or (client and P['redirect_uri'] not in json.loads(client['redirect_uris'])):
+            return self.oauth_page(P, '', fatal='Link kết nối không hợp lệ (client_id / redirect_uri). '
+                                                'Xoá kết nối trong ứng dụng AI rồi thêm lại.')
+        if P['response_type'] != 'code' or not P['code_challenge'] or P['code_challenge_method'] != 'S256':
+            return self.oauth_redirect(P, error='invalid_request',
+                                       desc='Cần response_type=code và PKCE (code_challenge_method=S256).')
+        name = client['name'] if client else P['client_id'][:60]
+        if self.command == 'GET':
+            return self.oauth_page(P, name)
+        if form.get('action') == 'deny':
+            return self.oauth_redirect(P, error='access_denied', desc='Người dùng không cho phép.')
+        email = str(form.get('email') or '').strip().lower()[:200]
+        pw = str(form.get('password') or '')
+        if not email or not pw:
+            return self.oauth_page(P, name, error='Nhập email và mật khẩu AutoPPTX.', email=email)
+        wait = login_wait(email)
+        if wait:
+            return self.oauth_page(P, name, error=f'Sai mật khẩu nhiều lần. Thử lại sau {wait_text(wait)}.',
+                                   email=email)
+        u = con.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone()
+        if not u or u['disabled'] or not check_password(pw, u['pass_hash']):
+            login_failed(email)
+            print(f'oauth login thất bại: {email[:80]} · {name[:40]}', file=sys.stderr, flush=True)
+            time.sleep(0.8)
+            return self.oauth_page(P, name, error='Sai email hoặc mật khẩu.', email=email)
+        login_ok(email)
+        code = secrets.token_urlsafe(32)
+        t = time.time()
+        with _write_lock:
+            con.execute('DELETE FROM oauth_codes WHERE expires < ?', (t,))
+            con.execute('INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, challenge, expires) '
+                        'VALUES (?,?,?,?,?,?)',
+                        (sha256_bytes(code.encode()), P['client_id'], u['id'], P['redirect_uri'],
+                         P['code_challenge'], t + 600))
+            audit(con, u['id'], 'oauth-allow',
+                  f'{name} → {urllib.parse.urlsplit(P["redirect_uri"]).hostname}')
+            con.commit()
+        return self.oauth_redirect(P, code=code)
+
+    def oauth_redirect(self, P, code=None, error=None, desc=None):
+        params = {}
+        if code:
+            params['code'] = code
+        if error:
+            params['error'] = error
+            if desc:
+                params['error_description'] = desc
+        if P.get('state'):
+            params['state'] = P['state']
+        params['iss'] = self.public_base()
+        uri = P['redirect_uri']
+        loc = uri + ('&' if '?' in uri else '?') + urllib.parse.urlencode(params)
+        self.send_response(302)
+        self.send_header('Location', loc)
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+    def oauth_page(self, P, name, error='', email='', fatal=''):
+        e = html.escape
+        host = urllib.parse.urlsplit(P.get('redirect_uri') or '').hostname or ''
+        if fatal:
+            body = f'<h1>Không kết nối được</h1><p class="err">{e(fatal)}</p>'
+        else:
+            hidden = ''.join(f'<input type="hidden" name="{k}" value="{e(P[k])}">' for k in OAUTH_PARAMS)
+            body = f'''<h1>Kết nối «{e(name)}» với AutoPPTX</h1>
+<p>Ứng dụng AI này sẽ dùng tài khoản AutoPPTX của bạn để: xem FILE TỔNG, mẫu slide, ảnh nền;
+lấy ảnh từ link Google Drive / OneDrive và <b>xuất báo cáo PPTX</b>.
+Không vào được trang quản trị, không đổi được mật khẩu.</p>
+<p class="muted">Sau khi cho phép sẽ quay về <b>{e(host)}</b>. Thu hồi bất cứ lúc nào: web AutoPPTX →
+menu tài khoản → «Khoá API cho AI agent».</p>
+{f'<p class="err">{e(error)}</p>' if error else ''}
+<form method="post" action="authorize" autocomplete="on">{hidden}
+<label>Email<input name="email" type="email" value="{e(email)}" required autofocus autocomplete="username"></label>
+<label>Mật khẩu<input name="password" type="password" required autocomplete="current-password"></label>
+<div class="row"><button name="action" value="allow" type="submit">Cho phép</button>
+<button name="action" value="deny" type="submit" class="ghost" formnovalidate>Không</button></div>
+</form>'''
+        page = f'''<!doctype html><html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Kết nối AutoPPTX</title>
+<style>body{{font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif;background:#0f1115;color:#e8e8ea;margin:0;
+display:flex;min-height:100vh;align-items:center;justify-content:center}}
+main{{background:#1a1d24;border:1px solid #2c3040;border-radius:14px;padding:28px;max-width:440px;width:calc(100% - 32px)}}
+h1{{font-size:20px;margin:0 0 12px}}.muted{{color:#9aa0ad;font-size:13px}}.err{{color:#ff7b7b}}
+label{{display:block;margin:12px 0 0;font-size:13px;color:#b9bec9}}
+input[type=email],input[type=password]{{display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:10px;
+border-radius:8px;border:1px solid #39405a;background:#11141a;color:#fff;font-size:15px}}
+.row{{display:flex;gap:10px;margin-top:18px}}button{{flex:1;padding:11px;border:0;border-radius:8px;background:#1f6feb;
+color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{background:#2a2f3d;color:#d5d8df}}</style>
+</head><body><main>{body}</main></body></html>'''.encode('utf-8')
+        self.send_response(400 if fatal else 200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(page)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; "
+                                                    "form-action 'self' https: http://localhost:* "
+                                                    "http://127.0.0.1:*; frame-ancestors 'none'")
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(page)
+
+    def oauth_token(self, con):
+        raw = self.read_body(limit=16 * 1024)
+        f = {}
+        if 'json' in (self.headers.get('Content-Type') or ''):
+            try:
+                f = json.loads(raw.decode('utf-8') or '{}')
+            except ValueError:
+                pass
+        else:
+            f = dict(urllib.parse.parse_qsl(raw.decode('utf-8', 'replace')))
+        f = {k: str(v) for k, v in (f.items() if isinstance(f, dict) else [])}
+        cid, csec = f.get('client_id', ''), f.get('client_secret', '')
+        auth = self.headers.get('Authorization') or ''
+        if auth.lower().startswith('basic '):
+            try:
+                a, _, b = base64.b64decode(auth[6:].strip()).decode('utf-8').partition(':')
+                cid, csec = urllib.parse.unquote(a), urllib.parse.unquote(b)
+            except Exception:
+                return self.oauth_error(401, 'invalid_client', 'Header Basic không hợp lệ.')
+        client = con.execute('SELECT * FROM oauth_clients WHERE client_id=?', (cid,)).fetchone() if cid else None
+        if client and client['secret_hash'] and \
+                not hmac.compare_digest(sha256_bytes(csec.encode()), client['secret_hash']):
+            return self.oauth_error(401, 'invalid_client', 'client_secret sai.')
+        gt = f.get('grant_type')
+        if gt == 'authorization_code':
+            ch = sha256_bytes(f.get('code', '').encode())
+            with _write_lock:
+                row = con.execute('SELECT * FROM oauth_codes WHERE code_hash=?', (ch,)).fetchone()
+                con.execute('DELETE FROM oauth_codes WHERE code_hash=?', (ch,))   # mã chỉ dùng 1 lần
+                con.commit()
+            if not row or row['expires'] < time.time():
+                return self.oauth_error(400, 'invalid_grant', 'Mã cấp quyền sai hoặc đã hết hạn — kết nối lại.')
+            if (cid and cid != row['client_id']) or \
+                    (f.get('redirect_uri') and f['redirect_uri'] != row['redirect_uri']):
+                return self.oauth_error(400, 'invalid_grant', 'client_id / redirect_uri không khớp.')
+            ver = f.get('code_verifier', '')
+            chal = base64.urlsafe_b64encode(hashlib.sha256(ver.encode()).digest()).decode().rstrip('=')
+            if not ver or not hmac.compare_digest(chal, row['challenge']):
+                return self.oauth_error(400, 'invalid_grant', 'code_verifier (PKCE) sai.')
+            u = con.execute('SELECT * FROM users WHERE id=?', (row['user_id'],)).fetchone()
+            if not u or u['disabled']:
+                return self.oauth_error(400, 'invalid_grant', 'Tài khoản đã bị khoá.')
+            return self.oauth_issue(con, u, row['client_id'])
+        if gt == 'refresh_token':
+            k = con.execute('SELECT * FROM api_keys WHERE refresh_hash=? AND revoked_at IS NULL',
+                            (sha256_bytes(f.get('refresh_token', '').encode()),)).fetchone()
+            u = con.execute('SELECT * FROM users WHERE id=?', (k['user_id'],)).fetchone() if k else None
+            if not k or not u or u['disabled'] or (cid and k['oauth_client'] and cid != k['oauth_client']):
+                return self.oauth_error(400, 'invalid_grant', 'Kết nối đã bị thu hồi — kết nối lại.')
+            return self.oauth_issue(con, u, k['oauth_client'], replace=k['id'])
+        return self.oauth_error(400, 'unsupported_grant_type', 'Chỉ hỗ trợ authorization_code, refresh_token.')
+
+    def oauth_issue(self, con, u, client_id, replace=None):
+        """Mỗi kết nối = 1 khoá apk_ (thấy và thu hồi được trong «Khoá API cho AI agent»)."""
+        c = con.execute('SELECT name FROM oauth_clients WHERE client_id=?', (client_id,)).fetchone()
+        cname = re.sub(r'\s+', ' ', (c['name'] if c else '') or 'AI agent').strip()[:44]
+        key, rt = new_api_key(), 'apr_' + secrets.token_urlsafe(32)
+        t = now_iso()
+        with _write_lock:
+            if replace:
+                con.execute('UPDATE api_keys SET revoked_at=? WHERE id=?', (t, replace))
+            else:
+                con.execute('UPDATE api_keys SET revoked_at=? WHERE user_id=? AND oauth_client=? '
+                            'AND revoked_at IS NULL', (t, u['id'], client_id))
+            n = con.execute('SELECT COUNT(*) FROM api_keys WHERE user_id=? AND revoked_at IS NULL',
+                            (u['id'],)).fetchone()[0]
+            if n >= API_KEY_MAX:      # nhường chỗ: thu hồi kết nối OAuth cũ nhất
+                old = [r[0] for r in con.execute(
+                    'SELECT id FROM api_keys WHERE user_id=? AND revoked_at IS NULL AND oauth_client IS NOT NULL '
+                    'ORDER BY id LIMIT ?', (u['id'], n - API_KEY_MAX + 1))]
+                if len(old) < n - API_KEY_MAX + 1:
+                    con.rollback()
+                    return self.oauth_error(400, 'invalid_grant', f'Tài khoản đã có {API_KEY_MAX} khoá API — '
+                                                                  'thu hồi bớt trên web rồi kết nối lại.')
+                con.executemany('UPDATE api_keys SET revoked_at=? WHERE id=?', [(t, i) for i in old])
+            cur = con.execute(
+                'INSERT INTO api_keys (user_id, name, prefix, key_hash, created_at, created_by, oauth_client, '
+                'refresh_hash) VALUES (?,?,?,?,?,?,?,?)',
+                (u['id'], f'{cname} (kết nối)', key[:len(API_KEY_PREFIX) + 6], sha256_bytes(key.encode()),
+                 t, u['id'], client_id, sha256_bytes(rt.encode())))
+            if not replace:
+                audit(con, u['id'], 'api-key-oauth', f'#{cur.lastrowid} {cname}')
+            con.commit()
+        return self.send_json({'access_token': key, 'token_type': 'Bearer', 'expires_in': OAUTH_TOKEN_DAYS * 86400,
+                               'refresh_token': rt, 'scope': OAUTH_SCOPE})
+
+    # ── MCP từ xa (Streamable HTTP, trả JSON) ──
+    def mcp_http(self, con):
+        if self.command != 'POST':
+            self.send_response(405)
+            self.send_header('Allow', 'POST, OPTIONS')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        tok, via_cookie = self.token()
+        u = self.current_user(con, required=False) if tok and not via_cookie else None
+        if not u:
+            base = self.public_base()
+            return self.send_json(
+                {'jsonrpc': '2.0', 'id': None,
+                 'error': {'code': -32001, 'message': 'Cần đăng nhập AutoPPTX (OAuth) hoặc khoá API apk_….'}},
+                status=401, headers={'WWW-Authenticate': f'Bearer realm="autopptx", '
+                                                         f'resource_metadata="{base}/.well-known/oauth-protected-resource"'})
+        try:
+            req = json.loads(self.read_body(limit=2 * 1024 * 1024).decode('utf-8'))
+        except (ApiError, ValueError):
+            return self.send_json({'jsonrpc': '2.0', 'id': None,
+                                   'error': {'code': -32700, 'message': 'JSON không hợp lệ.'}}, status=400)
+        self._mcp_token = tok
+        if self.via_key:
+            touch_presence(u['id'], self.via_key_name)
+        reqs = req if isinstance(req, list) else [req]
+        out = [x for x in (self.mcp_one(r) for r in reqs if isinstance(r, dict)) if x is not None]
+        if not out:
+            self.send_response(202)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        return self.send_json(out if isinstance(req, list) else out[0])
+
+    def mcp_one(self, r):
+        mid, method, params = r.get('id'), r.get('method'), r.get('params') or {}
+        if method is None or mid is None:           # thông báo / phản hồi từ phía client
+            return None
+        ok = lambda res: {'jsonrpc': '2.0', 'id': mid, 'result': res}
+        if method == 'initialize':
+            ver = params.get('protocolVersion')
+            return ok({'protocolVersion': ver if ver in MCP_VERSIONS else MCP_VERSIONS[0],
+                       'capabilities': {'tools': {'listChanged': False}},
+                       'serverInfo': {'name': 'autopptx', 'title': 'AutoPPTX', 'version': '1.1.0'},
+                       'instructions': REMOTE_MCP_INSTRUCTIONS})
+        if method == 'ping':
+            return ok({})
+        if method == 'tools/list':
+            return ok({'tools': [{'name': n, 'description': d, 'inputSchema': s} for n, d, s, _ in REMOTE_TOOLS]})
+        if method == 'resources/list':
+            return ok({'resources': []})
+        if method == 'prompts/list':
+            return ok({'prompts': []})
+        if method == 'tools/call':
+            t = REMOTE_TOOLS_BY_NAME.get(params.get('name'))
+            if not t:
+                return {'jsonrpc': '2.0', 'id': mid,
+                        'error': {'code': -32602, 'message': f'Không có công cụ {params.get("name")}'}}
+            try:
+                res = getattr(self, t[3])(params.get('arguments') or {})
+                return ok({'content': [{'type': 'text', 'text': json.dumps(res, ensure_ascii=False, indent=1)}]})
+            except (ApiError, ValueError, KeyError, TypeError) as e:
+                msg = e.msg if isinstance(e, ApiError) else f'{type(e).__name__}: {e}'
+                return ok({'content': [{'type': 'text', 'text': 'Lỗi: ' + msg}], 'isError': True})
+        return {'jsonrpc': '2.0', 'id': mid, 'error': {'code': -32601, 'message': f'Không hỗ trợ {method}'}}
+
+    def loop(self, method, path, body=None, timeout=120):
+        """Gọi chính API của máy chủ này bằng khoá của người dùng (cùng quyền, cùng kiểm tra)."""
+        host, port = self.server.server_address[:2]
+        if host in ('', '0.0.0.0', '::'):
+            host = '127.0.0.1'
+        h = {'Authorization': 'Bearer ' + self._mcp_token, 'User-Agent': 'autopptx-remote-mcp'}
+        data = None
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=False).encode('utf-8')
+            h['Content-Type'] = 'application/json'
+        req = urllib.request.Request(f'http://{host}:{port}/api{path}', data=data, method=method, headers=h)
+        try:
+            with _LOOP_OPENER.open(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode('utf-8') or '{}')
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read().decode('utf-8')).get('msg')
+            except Exception:
+                msg = ''
+            raise ApiError(e.code, msg or f'HTTP {e.code}')
+
+    @staticmethod
+    def _jid(a):
+        jid = str(a.get('job_id') or '').strip()
+        if not JOB_ID_RE.match(jid):
+            raise ApiError(400, 'job_id không hợp lệ (16 ký tự a-z0-9).')
+        return jid
+
+    def mt_whoami(self, a):
+        u = self.loop('GET', '/me').get('user') or {}
+        try:
+            ex = self.loop('GET', '/excel/meta')
+            e = ex.get('excel') or ex
+        except ApiError:
+            e = {}
+        return {'email': u.get('email'), 'name': u.get('name'), 'web': self.public_base() + '/',
+                'file_tong': e.get('file_name'), 'file_tong_updated': e.get('updated_at')}
+
+    def mt_presets(self, a):
+        return self.loop('GET', '/presets').get('presets', [])
+
+    def mt_backgrounds(self, a):
+        return [{'path': f['path'], 'scope': 'chung' if f['path'].startswith('shared/') else 'của tôi'}
+                for f in self.loop('GET', '/manifest/backgrounds').get('files', [])]
+
+    def mt_filters(self, a):
+        d = self.loop('GET', '/excel/fields')
+        return {k: d.get(k) for k in ('channels', 'cities', 'districts') if k in d} or \
+            {k: v for k, v in d.items() if k not in ('ok', 'excel')}
+
+    def _check(self, files, preset_id=None):
+        body = {'files': files}
+        if preset_id:
+            body['preset_id'] = preset_id
+        res = self.loop('POST', '/analyze', body, timeout=300)
+        groups = res.get('groups') or []
+        return {'groups': len(groups), 'slides': res.get('slides'),
+                'filtered_out_by_preset': res.get('filtered_out'),
+                'codes_not_in_file_tong': [g['code'] for g in groups if g.get('kind') == 'none'][:200],
+                'codes_matched_approx': [f"{g['code']} → {g.get('mcode')}" for g in groups
+                                         if g.get('kind') == 'fuzzy'][:200],
+                'codes_missing_avatar': [g['code'] for g in groups
+                                         if g.get('kind') != 'none' and not g.get('avatar')][:200],
+                'hint': 'Tên ảnh phải bắt đầu bằng Code_RP (vd HLBAUCAT_1.jpg). Mã trong codes_not_in_file_tong '
+                        'sẽ ra slide thiếu thông tin — báo người dùng sửa tên ảnh nếu cần.'}
+
+    def mt_check_link(self, a):
+        lst = self.loop('POST', '/link/list', {'link': a.get('link')}, timeout=300)
+        out = {'provider': lst.get('provider'), 'photos': lst.get('count'),
+               'size_mb': round((lst.get('size') or 0) / 1048576, 1)}
+        out.update(self._check(lst.get('files') or [], a.get('preset_id')))
+        return out
+
+    def mt_check_names(self, a):
+        names = [str(x) for x in (a.get('file_names') or []) if str(x).strip()][:20000]
+        if not names:
+            raise ApiError(400, 'Cần file_names (danh sách tên file ảnh).')
+        return {'photos': len(names), **self._check(names, a.get('preset_id'))}
+
+    def mt_export_link(self, a):
+        if not a.get('link'):
+            raise ApiError(400, 'Cần link thư mục ảnh (Google Drive / OneDrive).')
+        ov = {}
+        for k, src in (('channel_filter', 'channel'), ('city_filter', 'city'), ('district_filter', 'district'),
+                       ('n_per_slide', 'per_slide'), ('slides_per_file', 'slides_per_file')):
+            if a.get(src) not in (None, ''):
+                ov[k] = a[src]
+        for k, src in (('use_timestamp', 'stamp_datetime'), ('stamp_location', 'stamp_location'),
+                       ('minimap', 'minimap')):
+            if a.get(src) is not None:
+                ov.setdefault('fx', {})[k] = bool(a[src])
+        body = {'title': str(a.get('title') or 'Report')[:120]}
+        for k in ('preset_id', 'background'):
+            if a.get(k):
+                body[k] = a[k]
+        if ov:
+            body['overrides'] = ov
+        st = a.get('settings') or {}
+        if isinstance(st, str):
+            try:
+                st = json.loads(st) if st.strip() else {}
+            except ValueError:
+                raise ApiError(400, 'settings phải là JSON object, vd {"layout.title.color": "#C00000"}')
+        if not isinstance(st, dict):
+            raise ApiError(400, 'settings phải là JSON object.')
+        for k, key in (('text_color', 'layout.font.color'), ('title_color', 'layout.title.color'),
+                       ('stamp_color', 'fx.text_color'), ('font', 'layout.font.name'), ('watermark', 'fx.watermark')):
+            if a.get(k) not in (None, ''):
+                st[key] = a[k]
+        if st:
+            body['settings'] = st
+        if a.get('texts'):
+            body['texts'] = a['texts']
+        jid = self.loop('POST', '/jobs', body)['id']
+        try:
+            self.loop('POST', f'/jobs/{jid}/link', {'link': a['link'], 'start': True})
+        except ApiError:
+            try:
+                self.loop('POST', f'/jobs/{jid}/cancel')
+            except ApiError:
+                pass
+            raise
+        out = self._job_out(self._wait(jid, 20))
+        out['next'] = ('Gọi autopptx_job_status với job_id này (wait_seconds=45) cho tới khi state = done, '
+                       'rồi gửi người dùng download_url trong files.')
+        return out
+
+    def _wait(self, jid, secs):
+        t0 = time.time()
+        while True:
+            j = self.loop('GET', f'/jobs/{jid}').get('job') or {}
+            if j.get('state') in ('done', 'failed', 'cancelled') or time.time() - t0 >= secs:
+                return j
+            time.sleep(3)
+
+    def _job_out(self, j):
+        out = {k: j.get(k) for k in ('id', 'title', 'state', 'msg', 'photos', 'created_at', 'done', 'total')
+               if j.get(k) is not None}
+        if 'id' in out:
+            out['job_id'] = out.pop('id')
+        if j.get('state') == 'done' and j.get('files'):
+            exp = int(j.get('expires_ts') or time.time() + 3600)
+            base = self.public_base()
+            out['files'] = [{'name': f['name'], 'size_mb': round((f.get('size') or 0) / 1048576, 1),
+                             'download_url': dl_url(base, j['id'], f['name'], exp)} for f in j['files']]
+            out['download_expires'] = datetime.datetime.fromtimestamp(exp).strftime('%H:%M %d/%m/%Y')
+        rep = j.get('report') or {}
+        for k in ('unmatched', 'missing_avatars'):
+            if rep.get(k):
+                out[k] = rep[k][:100]
+        return out
+
+    def mt_job_status(self, a):
+        try:
+            secs = max(0, min(50, int(a.get('wait_seconds') or 0)))
+        except (TypeError, ValueError):
+            secs = 0
+        return self._job_out(self._wait(self._jid(a), secs))
+
+    def mt_list_jobs(self, a):
+        return [self._job_out(j) for j in self.loop('GET', '/jobs').get('jobs', [])]
+
+    def mt_options(self, a):
+        q = '?preset_id=' + urllib.parse.quote(str(a['preset_id'])) if a.get('preset_id') else ''
+        return {'options': self.loop('GET', '/options' + q).get('options', []),
+                'how': 'Truyền vào autopptx_export_from_link tham số settings = JSON {key: giá trị}, '
+                       'vd {"layout.title.color": "#C00000", "fx.position": "top_left"}.'}
+
+    def mt_feature(self, a):
+        return self.loop('POST', '/feedback', {'text': a.get('description')})
+
+    def mt_cancel(self, a):
+        self.loop('POST', f'/jobs/{self._jid(a)}/cancel')
+        return {'ok': True}
+
     # ── quản trị ──
     def api_admin(self, con, u, p, q):
         m = self.command
@@ -1798,6 +3032,10 @@ class Handler(BaseHTTPRequestHandler):
             except FileNotFoundError:
                 pass
             return self.send_json({'ok': True})
+        if p == '/requests' and m == 'GET':
+            rows = con.execute('SELECT f.*, u.email FROM feature_requests f LEFT JOIN users u ON u.id=f.user_id '
+                               'ORDER BY f.id DESC LIMIT 200').fetchall()
+            return self.send_json({'ok': True, 'requests': [dict(r) for r in rows]})
         if p == '/stats' and m == 'GET':
             out = {'ok': True}
             for kind in KINDS:

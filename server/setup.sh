@@ -13,6 +13,8 @@ need=()
 dpkg -s python3-venv >/dev/null 2>&1 || need+=(python3-venv)
 dpkg -s fonts-dejavu-core >/dev/null 2>&1 || need+=(fonts-dejavu-core)
 dpkg -s fonts-liberation2 >/dev/null 2>&1 || need+=(fonts-liberation2)
+# Giải nén link file .rar/.zip/.7z (AI agent gửi link Drive / OneDrive)
+dpkg -s libarchive-tools >/dev/null 2>&1 || need+=(libarchive-tools)
 if [ ${#need[@]} -gt 0 ]; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${need[@]}" >/dev/null
 fi
@@ -60,13 +62,13 @@ PY
     sleep 10; waited=$((waited + 10))
   done
 fi
-install -m 644 "$SRC/autopptx_server.py" "$SRC/render_job.py" "$SRC/admin.html" "$SRC/report.html" "$SRC/editor.html" "$SRC/agent_api.md" "$APP/"
+install -m 644 "$SRC/autopptx_server.py" "$SRC/linkfetch.py" "$SRC/render_job.py" "$SRC/admin.html" "$SRC/report.html" "$SRC/editor.html" "$SRC/agent_api.md" "$APP/"
 install -d -m 755 "$APP/static"
 install -m 644 "$SRC"/static/* "$APP/static/"
 rm -f "$APP"/autopptx2/*.py
 install -m 644 "$SRC"/autopptx2/*.py "$APP/autopptx2/"
 install -m 644 "$SRC/autopptx-store.service" /etc/systemd/system/autopptx-store.service
-"$VENV/bin/python" -m py_compile "$APP/autopptx_server.py" "$APP/render_job.py"
+"$VENV/bin/python" -m py_compile "$APP/autopptx_server.py" "$APP/linkfetch.py" "$APP/render_job.py"
 "$VENV/bin/python" -c "import sys; sys.path.insert(0, '$APP'); import autopptx2.pipeline"
 systemctl daemon-reload
 systemctl enable autopptx-store >/dev/null 2>&1
