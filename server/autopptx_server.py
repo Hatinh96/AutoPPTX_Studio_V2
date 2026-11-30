@@ -301,6 +301,11 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
     secret_hash TEXT,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agent_defaults (
+    user_id INTEGER PRIMARY KEY,
+    data TEXT NOT NULL,               -- JSON {preset, preset_name, background, settings, notes}
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS feature_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER,
@@ -1087,7 +1092,9 @@ REMOTE_MCP_INSTRUCTIONS = (
     'autopptx_job_status (wait_seconds=45) tới khi state=done → gửi người dùng download_url. '
     'Đổi màu chữ, font, vị trí dấu ngày giờ…: autopptx_list_options rồi truyền settings. Sửa chữ trên slide '
     '(tên, địa chỉ, số màn… của từng mã) hoặc bổ sung mã thiếu trong FILE TỔNG: tham số texts. Muốn tính năng chưa có: '
-    'autopptx_request_feature. Không tự xuất khi người dùng chưa đồng ý.')
+    'autopptx_request_feature. Mỗi người dùng có mặc định riêng (mẫu, nền, tuỳ chọn, ghi chú): đọc bằng '
+    'autopptx_get_default khi bắt đầu; người dùng nói «từ nay / mặc định…» thì autopptx_save_default. '
+    'Không tự xuất khi người dùng chưa đồng ý.')
 
 _O = lambda required=(), **props: dict({'type': 'object', 'properties': props},
                                        **({'required': list(required)} if required else {}))
@@ -1145,6 +1152,26 @@ REMOTE_TOOLS = [
      'định dạng dấu ngày giờ, watermark, mini-map, khổ slide, thứ tự, tách file…) kèm giá trị hiện tại của mẫu. '
      'Dùng key trong settings của autopptx_export_from_link.',
      _O(preset_id=_T('Mẫu để xem giá trị hiện tại (tuỳ chọn)')), 'mt_options'),
+    ('autopptx_get_default',
+     'Mặc định riêng của người dùng này (mẫu, ảnh nền, tuỳ chọn, ghi chú đã nhớ). Gọi khi bắt đầu để biết '
+     'người dùng thích gì; autopptx_export_from_link tự dùng mặc định này khi không truyền preset_id / background.',
+     _O(), 'mt_get_default'),
+    ('autopptx_save_default',
+     'GHI NHỚ lựa chọn cho các lần xuất sau của người dùng này (mỗi tài khoản một bản riêng). Dùng khi người dùng '
+     'nói «từ nay», «mặc định», «lần sau luôn…». settings được GỘP với cái đã nhớ.',
+     _O(settings=_T('JSON {key: giá trị} từ autopptx_list_options, vd {"fx.position": "top_left"}'),
+        preset_id=_T('Mẫu mặc định mới (tuỳ chọn)'),
+        background=_T('path ảnh nền mặc định; chuỗi rỗng = nền trắng (tuỳ chọn)'),
+        notes=_T('Ghi chú AI cần nhớ, vd «tên báo cáo dạng Report W.. Tỉnh»; thay ghi chú cũ'),
+        reset=_B('true = xoá mặc định, quay về mẫu «Báo cáo» nền trắng')), 'mt_save_default'),
+    ('autopptx_view_photos',
+     'XEM ảnh trong link (ảnh thu nhỏ) kèm số màn theo FILE TỔNG của từng mã — để AI đếm số tivi / màn hình trong '
+     'ảnh và xác nhận ảnh đã đủ (vd điểm có 2 tivi thì cần thấy đủ 2 màn). Mỗi lần tối đa 24 ảnh; chọn codes để '
+     'xem từng mã.',
+     _O(['link'], link=_LINK,
+        codes={'type': 'array', 'items': {'type': 'string'}, 'description': 'Chỉ xem các Code_RP này (tuỳ chọn)'},
+        max_images=_I('Tổng số ảnh trả về, 1–24 (mặc định 12)'),
+        max_per_code=_I('Số ảnh mỗi mã, 1–8 (mặc định 4)')), 'mt_view_photos'),
     ('autopptx_request_feature',
      'Gửi đề xuất tính năng mới / góp ý cho quản trị AutoPPTX khi người dùng muốn thứ chưa có trong '
      'autopptx_list_options (vd thêm cột thông tin, kiểu slide mới).',
@@ -1274,6 +1301,19 @@ def clean_texts(texts):
     if errs:
         raise ValueError('Sửa chữ không hợp lệ: ' + '; '.join(errs[:8]))
     return out
+
+
+def match_row_cached(src, code):
+    from autopptx2.datasource import match_row
+    return match_row(code, src.by_code, src.merged)
+
+
+def agent_default(con, uid):
+    r = con.execute('SELECT data FROM agent_defaults WHERE user_id=?', (uid,)).fetchone()
+    try:
+        return json.loads(r['data']) if r else None
+    except ValueError:
+        return None
 
 
 def style_catalog(preset):
@@ -1565,6 +1605,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.route()
 
+    def do_PATCH(self):
+        self.route()
+
     def end_headers(self):
         if getattr(self, '_cors', False):
             self.send_header('Access-Control-Allow-Origin', '*')
@@ -1648,6 +1691,8 @@ class Handler(BaseHTTPRequestHandler):
                 if self.via_key:
                     out['via_api_key'] = self.via_key
                 return self.send_json(out)
+            if p == '/me/agent-default':
+                return self.api_agent_default(con, u)
             if p == '/me/keys' or p.startswith('/me/keys/'):
                 return self.api_keys(con, u, p[len('/me/keys'):], own=True)
             if p == '/me/password' and m == 'POST':
@@ -1674,6 +1719,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_jobs(con, u, p[len('/jobs'):], q)
             if p == '/link/list' and m == 'POST':
                 return self.api_link_list()
+            if p == '/link/photos' and m == 'POST':
+                return self.api_link_photos(con, u)
             if p == '/activity' and m == 'GET':
                 return self.api_activity(con, u)
             if p == '/options' and m == 'GET':
@@ -2258,9 +2305,25 @@ class Handler(BaseHTTPRequestHandler):
             if os.path.isdir(os.path.join(k, 'autopptx2')) and k not in sys.path:
                 sys.path.insert(0, k)
         from autopptx2 import pipeline as P
-        preset = d.get('preset') if isinstance(d.get('preset'), dict) else \
-            self.load_preset(con, u, d.get('preset_id'))
+        dflt = agent_default(con, u['id']) if d.get('use_default') else None
+        if isinstance(d.get('preset'), dict):
+            preset = d['preset']
+        elif d.get('preset_id') or not dflt:
+            preset = self.load_preset(con, u, d.get('preset_id'))
+        else:
+            preset = json.loads(json.dumps(dflt['preset']))
+            d.setdefault('preset_name', dflt.get('preset_name') or 'Mặc định của tôi')
         preset = {'layout': preset.get('layout') or {}, 'opts': dict(preset.get('opts') or {})}
+        if dflt and 'background' not in d:
+            d['background'] = dflt.get('background') or ''
+        if dflt and dflt.get('settings'):
+            req = d.get('settings') or {}
+            if isinstance(req, str):
+                try:
+                    req = json.loads(req or '{}')
+                except ValueError:
+                    raise ApiError(400, 'settings phải là JSON object.')
+            d['settings'] = {**dflt['settings'], **(req if isinstance(req, dict) else {})}
         for k, v in (d.get('overrides') or {}).items():
             if k in P.PORTABLE_OPTS:
                 if k in ('fx', 'visible', 'qty_show') and isinstance(v, dict):
@@ -2405,6 +2468,80 @@ class Handler(BaseHTTPRequestHandler):
             jobs.append(d)
         return self.send_json({'ok': True, 'online': online_users(con), 'jobs': jobs, 'me': u['id']})
 
+    def api_agent_default(self, con, u):
+        """Mặc định cho AI agent của từng tài khoản: mẫu + nền + tuỳ chọn + ghi chú AI cần nhớ.
+
+        PUT (web «Đặt làm mặc định cho AI»): thay mẫu / nền, xoá tuỳ chọn AI đã ghi đè (bản web là chuẩn).
+        PATCH (AI «từ nay…»): gộp thêm settings / đổi mẫu, nền / ghi chú. DELETE: về mặc định gốc.
+        """
+        m = self.command
+        cur = agent_default(con, u['id'])
+        if m == 'GET':
+            r = con.execute('SELECT updated_at FROM agent_defaults WHERE user_id=?', (u['id'],)).fetchone()
+            out = None
+            if cur:
+                out = {k: cur.get(k) for k in ('preset_name', 'background', 'settings', 'notes')}
+            return self.send_json({'ok': True, 'default': out, 'updated_at': r['updated_at'] if r else None})
+        if m == 'DELETE':
+            with _write_lock:
+                con.execute('DELETE FROM agent_defaults WHERE user_id=?', (u['id'],))
+                con.commit()
+            return self.send_json({'ok': True, 'msg': 'AI sẽ dùng lại mẫu «Báo cáo», nền trắng.'})
+        if m not in ('PUT', 'PATCH'):
+            raise ApiError(405, 'Phương thức không hỗ trợ.')
+        d = self.read_json_big()
+        base = cur or {'preset': builtin_presets()['Báo cáo'], 'preset_name': 'Báo cáo', 'background': '',
+                       'settings': {}, 'notes': ''}
+        new = json.loads(json.dumps(base))
+        if isinstance(d.get('preset'), dict):
+            new['preset'] = {'layout': dict(d['preset'].get('layout') or {}),
+                             'opts': dict(d['preset'].get('opts') or {})}
+            new['preset_name'] = str(d.get('preset_name') or 'Mặc định của tôi')[:80]
+        elif d.get('preset_id'):
+            new['preset'] = self.load_preset(con, u, d['preset_id'])
+            pid = str(d['preset_id'])
+            new['preset_name'] = pid[8:] if pid.startswith('builtin:') else str(d.get('preset_name') or pid)[:80]
+        o = new['preset'].setdefault('opts', {})
+        for k in ('channel_filter', 'city_filter', 'district_filter'):   # lọc theo phiên làm việc, không nhớ
+            o.pop(k, None)
+        if 'background' in d:
+            bg = str(d.get('background') or '').strip()
+            if bg:
+                rel = clean_rel(bg, 'backgrounds')
+                if not rel or not (rel.startswith('shared/') or rel.startswith(f'users/{u["id"]}/')) \
+                        or not os.path.isfile(store_path('backgrounds', rel)):
+                    raise ApiError(400, 'Ảnh nền không hợp lệ (xem autopptx_list_backgrounds).')
+                bg = rel
+            new['background'] = bg
+        if m == 'PUT':
+            new['settings'] = {}
+        if d.get('settings'):
+            st = d['settings']
+            if isinstance(st, str):
+                try:
+                    st = json.loads(st)
+                except ValueError:
+                    raise ApiError(400, 'settings phải là JSON object.')
+            try:
+                apply_style({'layout': {}, 'opts': {}}, st)       # kiểm tra khoá / giá trị
+            except ValueError as e:
+                raise ApiError(400, str(e))
+            new['settings'] = {**(new.get('settings') or {}), **st}
+        if 'notes' in d:
+            new['notes'] = re.sub(r'[\x00-\x08\x0b-\x1f]+', ' ', str(d.get('notes') or '')).strip()[:1500]
+        raw = json.dumps(new, ensure_ascii=False)
+        if len(raw) > 400_000:
+            raise ApiError(413, 'Mặc định quá lớn.')
+        with _write_lock:
+            con.execute('INSERT INTO agent_defaults (user_id, data, updated_at) VALUES (?,?,?) '
+                        'ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at',
+                        (u['id'], raw, now_iso()))
+            audit(con, u['id'], 'agent-default', f'{m} {new.get("preset_name")} · {new.get("background") or "nền trắng"}')
+            con.commit()
+        return self.send_json({'ok': True, 'default': {k: new.get(k) for k in
+                                                       ('preset_name', 'background', 'settings', 'notes')},
+                               'msg': 'Đã lưu mặc định cho AI.'})
+
     def api_feedback(self, con, u):
         """Góp ý / đề xuất tính năng (AI agent gửi thay người dùng) — quản trị xem ở /api/admin/requests."""
         d = self.read_json()
@@ -2436,6 +2573,57 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({'ok': True, 'provider': prov, 'count': len(entries),
                                'files': [e['rel'] for e in entries],
                                'size': sum(e.get('size') or 0 for e in entries)})
+
+    def api_link_photos(self, con, u):
+        """Ảnh thu nhỏ theo mã + số màn theo FILE TỔNG — để AI (nhìn được ảnh) đếm tivi, xác nhận ảnh đủ."""
+        if Image is None:
+            raise ApiError(501, 'Máy chủ thiếu Pillow để thu nhỏ ảnh.')
+        d = self.read_json()
+        LF = _linkfetch()
+        P = _pipeline()
+        from autopptx2.datasource import screen_qty, _quantity_text
+        try:
+            link = LF.normalize(d.get('link'))
+            _, entries = LF.list_photos(link, link_workdir(link))
+        except LF.LinkError as e:
+            raise ApiError(400, str(e))
+        by_rel = {e['rel']: e for e in entries}
+        groups = P.group_names(list(by_rel))
+        want = [re.sub(r'\s+', '', str(c)).upper() for c in (d.get('codes') or []) if str(c).strip()]
+        per = max(1, min(8, int(d.get('max_per_code') or 4)))
+        total = max(1, min(24, int(d.get('max_images') or 12)))
+        size = max(256, min(1280, int(d.get('size') or 768)))
+        codes = [c for c in groups if not want or c.upper() in want]
+        row_x = self.excel_for(con, u['id'])
+        src = sources_cached(con, row_x) if row_x else None
+        out, used = [], 0
+        for code in codes:
+            if used >= total:
+                break
+            row = {}
+            if src:
+                row, _, _ = match_row_cached(src, code)
+            files = groups[code]
+            imgs = []
+            for rel in files[:min(per, total - used)]:
+                try:
+                    im = Image.open(io.BytesIO(LF.fetch(by_rel[rel])))
+                    im = ImageOps.exif_transpose(im)
+                    im.thumbnail((size, size))
+                    if im.mode not in ('RGB', 'L'):
+                        im = im.convert('RGB')
+                    b = io.BytesIO()
+                    im.save(b, 'JPEG', quality=72)
+                    imgs.append({'rel': rel, 'data': base64.b64encode(b.getvalue()).decode()})
+                    used += 1
+                except Exception as e:      # ảnh hỏng / không tải được: ghi chú, bỏ qua
+                    imgs.append({'rel': rel, 'error': type(e).__name__})
+            out.append({'code': code, 'name': str((row or {}).get('Name') or ''),
+                        'screens': screen_qty(row) if row else None,
+                        'screens_text': _quantity_text(row, len(files)) if row else '',
+                        'photos_total': len(files), 'images': imgs})
+        return self.send_json({'ok': True, 'groups': out, 'codes_total': len(groups),
+                               'codes_not_shown': [c for c in codes if c not in {g['code'] for g in out}][:200]})
 
     # ── link tải có chữ ký: AI agent đưa người dùng bấm tải, không cần đăng nhập ──
     def signed_download(self, con, jid, name, q):
@@ -2762,6 +2950,7 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             return self.send_json({'jsonrpc': '2.0', 'id': None,
                                    'error': {'code': -32700, 'message': 'JSON không hợp lệ.'}}, status=400)
         self._mcp_token = tok
+        self._mcp_con, self._mcp_uid = con, u['id']
         if self.via_key:
             touch_presence(u['id'], self.via_key_name)
         reqs = req if isinstance(req, list) else [req]
@@ -2799,6 +2988,8 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                         'error': {'code': -32602, 'message': f'Không có công cụ {params.get("name")}'}}
             try:
                 res = getattr(self, t[3])(params.get('arguments') or {})
+                if isinstance(res, dict) and '_content' in res:
+                    return ok({'content': res['_content']})
                 return ok({'content': [{'type': 'text', 'text': json.dumps(res, ensure_ascii=False, indent=1)}]})
             except (ApiError, ValueError, KeyError, TypeError) as e:
                 msg = e.msg if isinstance(e, ApiError) else f'{type(e).__name__}: {e}'
@@ -2859,6 +3050,10 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         body = {'files': files}
         if preset_id:
             body['preset_id'] = preset_id
+        else:
+            dflt = agent_default(self._mcp_con, self._mcp_uid) if getattr(self, '_mcp_uid', None) else None
+            if dflt:
+                body['preset'] = {'layout': {}, 'opts': dflt['preset'].get('opts') or {}}
         res = self.loop('POST', '/analyze', body, timeout=300)
         groups = res.get('groups') or []
         return {'groups': len(groups), 'slides': res.get('slides'),
@@ -2896,7 +3091,7 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                        ('minimap', 'minimap')):
             if a.get(src) is not None:
                 ov.setdefault('fx', {})[k] = bool(a[src])
-        body = {'title': str(a.get('title') or 'Report')[:120]}
+        body = {'title': str(a.get('title') or 'Report')[:120], 'use_default': True}
         for k in ('preset_id', 'background'):
             if a.get(k):
                 body[k] = a[k]
@@ -2972,6 +3167,50 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         return {'options': self.loop('GET', '/options' + q).get('options', []),
                 'how': 'Truyền vào autopptx_export_from_link tham số settings = JSON {key: giá trị}, '
                        'vd {"layout.title.color": "#C00000", "fx.position": "top_left"}.'}
+
+    def mt_get_default(self, a):
+        d = self.loop('GET', '/me/agent-default')
+        if not d.get('default'):
+            return {'default': None, 'msg': 'Chưa có mặc định riêng: dùng mẫu «Báo cáo», nền trắng.'}
+        return {'default': d['default'], 'updated_at': d.get('updated_at')}
+
+    def mt_save_default(self, a):
+        if a.get('reset'):
+            return self.loop('DELETE', '/me/agent-default')
+        body = {}
+        for k in ('preset_id', 'settings'):
+            if a.get(k):
+                body[k] = a[k]
+        for k in ('background', 'notes'):
+            if a.get(k) is not None:
+                body[k] = a[k]
+        if not body:
+            raise ApiError(400, 'Cần ít nhất một trong: settings, preset_id, background, notes, reset.')
+        return self.loop('PATCH', '/me/agent-default', body)
+
+    def mt_view_photos(self, a):
+        body = {'link': a.get('link'), 'codes': a.get('codes') or [],
+                'max_images': a.get('max_images') or 12, 'max_per_code': a.get('max_per_code') or 4}
+        if isinstance(body['codes'], str):
+            body['codes'] = [c for c in re.split(r'[,;\s]+', body['codes']) if c]
+        d = self.loop('POST', '/link/photos', body, timeout=300)
+        summary = [{k: g.get(k) for k in ('code', 'name', 'screens', 'screens_text', 'photos_total')}
+                   for g in d.get('groups') or []]
+        content = [{'type': 'text', 'text': json.dumps({
+            'groups': summary, 'codes_total': d.get('codes_total'), 'codes_not_shown': d.get('codes_not_shown'),
+            'how': 'Đếm số tivi / màn hình (LCD, DP, standee điện tử…) THẤY RÕ trong từng ảnh dưới đây. Một ảnh có thể '
+                   'chụp nhiều màn. So với screens (số màn theo FILE TỔNG) của mã: đủ khi số màn khác nhau đã có '
+                   'ảnh ≥ screens. Báo người dùng mã thiếu / ảnh mờ, màn tắt; không tự kết luận khi ảnh không rõ.'},
+            ensure_ascii=False, indent=1)}]
+        for g in d.get('groups') or []:
+            for im in g.get('images') or []:
+                label = f"{g['code']} · cần {g.get('screens') if g.get('screens') is not None else '?'} màn · {im['rel']}"
+                if im.get('data'):
+                    content += [{'type': 'text', 'text': label},
+                                {'type': 'image', 'data': im['data'], 'mimeType': 'image/jpeg'}]
+                else:
+                    content.append({'type': 'text', 'text': label + f" — không mở được ảnh ({im.get('error')})"})
+        return {'_content': content}
 
     def mt_feature(self, a):
         return self.loop('POST', '/feedback', {'text': a.get('description')})

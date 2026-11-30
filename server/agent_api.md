@@ -51,6 +51,11 @@ Link có thể là thư mục, **file nén .zip / .rar / .7z** (máy chủ tự 
 - `"texts": {"HLBAUCAT": {"Name": "Highlands Bàu Cát", "Address": "…", "GP": 12}}` — sửa chữ trên slide
   cho lần xuất này (FILE TỔNG không đổi); mã chưa có trong FILE TỔNG thì được bổ sung thông tin.
 - Tính năng chưa có: `POST /api/feedback` `{"text": "…"}` (quản trị xem và phản hồi).
+- **Mặc định riêng từng người** (mẫu, ảnh nền, settings, ghi chú AI cần nhớ): `GET / PATCH / DELETE
+  /api/me/agent-default`; job tạo với `"use_default": true` tự dùng khi không truyền `preset_id` / `background`.
+  Trên web: tab Mẫu → **Đặt làm mặc định cho AI**.
+- **Xem ảnh để đếm tivi**: `POST /api/link/photos` `{"link": "…", "codes": ["HLBAUCAT"], "max_images": 12}` → ảnh
+  thu nhỏ (base64 JPEG) + `screens` (số màn theo FILE TỔNG) mỗi mã — AI nhìn ảnh, đếm màn, báo mã thiếu ảnh.
 
 ## Cách nhanh nhất: dòng lệnh (agent có máy / terminal riêng)
 

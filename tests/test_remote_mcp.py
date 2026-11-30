@@ -357,6 +357,64 @@ class RemoteMcpStyleTest(RemoteMcpTest):
         self.assertEqual(d['requests'][0]['source'], 'agent')
 
 
+class RemoteMcpDefaultTest(RemoteMcpTest):
+    """Mặc định riêng từng tài khoản: web đặt mẫu + nền, AI ghi nhớ «từ nay…»."""
+    test_discovery_and_unauthorized = test_oauth_tools_and_refresh = None
+    test_export_from_link_and_signed_download = None
+
+    def test_agent_default_per_user(self):
+        from autopptx2 import pipeline as P
+        _, tok = self.full_connect()
+        at = tok['access_token']
+        err, d = self.tool(at, 'autopptx_get_default')
+        self.assertIsNone(d['default'])
+        # web: «Đặt làm mặc định cho AI» (mẫu SALESKIT, lọc kênh không được nhớ)
+        sess = self.login('agent@x.vn', 'agentpass1')
+        tpl = P.preset_template('SALESKIT')
+        tpl['opts']['channel_filter'] = 'Coffee'
+        st, r = self.req('PUT', '/api/me/agent-default', sess, {'preset': tpl, 'preset_name': 'SALESKIT',
+                                                                  'background': 'shared/khongco.png'})
+        self.assertEqual(st, 400)
+        st, r = self.req('PUT', '/api/me/agent-default', sess, {'preset': tpl, 'preset_name': 'SALESKIT',
+                                                                  'background': ''})
+        self.assertEqual(st, 200, r)
+        # AI: «từ nay dấu ngày giờ góc trên trái»
+        err, r = self.tool(at, 'autopptx_save_default', {'settings': '{"fx.position": "top_left"}',
+                                                          'notes': 'Tên báo cáo: Report W.. Tỉnh'})
+        self.assertFalse(err, r)
+        err, d = self.tool(at, 'autopptx_get_default')
+        self.assertEqual((d['default']['preset_name'], d['default']['settings']['fx.position'], d['default']['notes']),
+                         ('SALESKIT', 'top_left', 'Tên báo cáo: Report W.. Tỉnh'))
+        err, bad = self.tool(at, 'autopptx_save_default', {'settings': '{"fx.random_date": true}'})
+        self.assertTrue(err)
+        err, out = self.tool(at, 'autopptx_export_from_link', {
+            'link': 'https://drive.google.com/drive/folders/abc', 'title': 'Mặc định W48',
+            'settings': '{"layout.title.color": "#123456"}'})
+        self.assertFalse(err, out)
+        st, js = self.req('GET', f"/api/jobs/{out['job_id']}/settings", at)
+        o = js['preset']['opts']
+        self.assertEqual((o['slide_style'], o['fx']['position'], js['preset']['layout']['title']['color']),
+                         ('saleskit', 'top_left', '#123456'))
+        self.assertNotEqual(o.get('channel_filter'), 'Coffee')
+        self.tool(at, 'autopptx_cancel_job', {'job_id': out['job_id']})
+        # của ai nấy dùng
+        st, other = self.req('GET', '/api/me/agent-default', self.admin)
+        self.assertIsNone(other['default'])
+        # AI xem ảnh để đếm tivi: ảnh thu nhỏ + số màn theo FILE TỔNG
+        d = self.mcp(at, 'tools/call', {'name': 'autopptx_view_photos', 'arguments': {
+            'link': 'https://drive.google.com/drive/folders/abc', 'codes': ['LNK01'], 'max_images': 3}})
+        content = d['result']['content']
+        info = json.loads(content[0]['text'])
+        self.assertEqual(info['groups'][0]['code'], 'LNK01')
+        self.assertEqual(info['groups'][0]['photos_total'], 2)
+        imgs = [c for c in content if c['type'] == 'image']
+        self.assertEqual(len(imgs), 2)
+        self.assertEqual(base64.b64decode(imgs[0]['data'])[:3], b'\xff\xd8\xff')
+        err, r = self.tool(at, 'autopptx_save_default', {'reset': True})
+        err, d = self.tool(at, 'autopptx_get_default')
+        self.assertIsNone(d['default'])
+
+
 class LinkFetchUnitTest(unittest.TestCase):
     """Phần không cần mạng của linkfetch thật."""
     def setUp(self):

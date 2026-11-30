@@ -393,6 +393,13 @@ async function showLogin(){
   const root = $('#login .rocket-login');
   if (root && !RL && window.RocketLogin){ try { RL = window.RocketLogin.init(root); } catch(e){ console.error(e); } }
 }
+function aiDefText(){
+  const d = S.aiDef && S.aiDef.default;
+  if (!S.aiDef) return '';
+  if (!d) return 'AI đang dùng: mẫu «Báo cáo», nền trắng (chưa đặt mặc định).';
+  const extra = Object.keys(d.settings || {}).length;
+  return `AI đang dùng: «${d.preset_name || 'Mặc định'}» · ${d.background ? 'nền ' + d.background.split('/').pop() : 'nền trắng'}${extra ? ` · ${extra} tuỳ chọn AI đã nhớ` : ''}${S.aiDef.updated_at ? ' · cập nhật ' + new Date(S.aiDef.updated_at).toLocaleString('vi-VN', {hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit'}) : ''}`;
+}
 // ── ai đang làm việc ──
 const AV_COLORS = ['#1774d2', '#0f9d58', '#e8710a', '#a142f4', '#d93025', '#00897b', '#c2185b', '#6d4c41'];
 let TEAM = null, teamT = null;
@@ -836,6 +843,8 @@ function renderSide(){
     s.innerHTML = `<h2>Mẫu slide</h2>
       <div class="g2">${S.presets.map(p => `<button class="pick ${p.id === S.presetId ? 'on' : ''}" data-preset="${esc(p.id)}"><span class="pv" style="${presetThumb(p)}"></span><b class="small">${esc(p.name)}</b><span class="tiny muted">${kinds[p.kind]}</span></button>`).join('')}</div>
       <button class="btn" id="bSaveP" style="justify-content:center;border-style:dashed">Lưu bố cục hiện tại thành mẫu…</button>
+      <button class="btn" id="bAiDef" style="justify-content:center" title="Gemini, Claude… xuất cho bạn sẽ dùng đúng mẫu, ảnh nền và tuỳ chọn đang thấy ở đây">Đặt làm mặc định cho AI</button>
+      <div class="tiny muted" id="aiDefInfo" style="margin-top:-4px">${aiDefText()}</div>
       ${S.presets.find(p => p.id === S.presetId && p.kind === 'mine') ? `<button class="btn danger sm" id="bDelP">Xoá mẫu «${esc(S.presetName)}»</button>` : ''}
       <div style="height:1px;background:var(--border)"></div>
       <div style="display:flex;justify-content:space-between;align-items:center"><h2>Ảnh nền</h2><span class="small muted">${S.bgs.filter(b => b.path.startsWith('shared/')).length} chung · ${S.bgs.filter(b => !b.path.startsWith('shared/')).length} của tôi</span></div>
@@ -848,6 +857,13 @@ function renderSide(){
       await applyPreset(b.dataset.preset, 'keepfilters'); S.dirty = false; renderSide(); });
     s.querySelectorAll('[data-bg]').forEach(b => b.onclick = () => { pushUndo(); S.bg = b.dataset.bg; saveDraft(); renderSlide(); renderSide(); });
     $('#bSaveP').onclick = savePresetDlg;
+    $('#bAiDef').onclick = async () => {
+      try {
+        const r = await api('/me/agent-default', {method: 'PUT', json: {preset: {layout: S.layout, opts: S.opts}, preset_name: S.presetName || 'Mặc định của tôi', background: S.bg || ''}});
+        S.aiDef = {default: r.default, updated_at: new Date().toISOString()}; toast('AI sẽ xuất theo mẫu, ảnh nền và tuỳ chọn này.');
+        const el = $('#aiDefInfo'); if (el) el.textContent = aiDefText();
+      } catch(e){ toast(e.message); } };
+    if (!S.aiDef) api('/me/agent-default').then(r => { S.aiDef = r; const el = $('#aiDefInfo'); if (el) el.textContent = aiDefText(); }).catch(() => {});
     if ($('#bDelP')) $('#bDelP').onclick = async () => { if (!(await modal('Xoá mẫu', `Xoá mẫu «${esc(S.presetName)}» khỏi máy chủ?`, [['Huỷ', 'btn', false], ['Xoá', 'btn danger', true]]))) return; await api('/presets/' + S.presetId, {method: 'DELETE'}); await loadPresets(); renderHeader(); renderSide(); toast('Đã xoá mẫu.'); };
     $('#bUpBg').onclick = () => $('#bgInput').click();
     if ($('#bMgBg')) $('#bMgBg').onclick = bgManageDlg;
