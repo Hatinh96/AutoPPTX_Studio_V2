@@ -165,12 +165,14 @@ _FORM_COLS = (
     ('GP', 'GP'),
     ('LED', 'LED'),
 )
+# Ký hiệu vị trí GP như bản cũ (cũng là hậu tố tên ảnh): GPI trong thang, GPG tầng
+# trệt, GPF tiện ích, GPP gửi xe, GPS study. VD "9 (3 GPI, 3 GPG, 3 GPP)".
 _GP_FORM_COLS = (
-    ('GP_Inside', 'GP in'),
-    ('GP_Ground', 'GP đất'),
-    ('GP_Facilities', 'GP tiện ích'),
-    ('GP_Parking', 'GP gửi xe'),
-    ('GP_Study', 'GP study'),
+    ('GP_Inside', 'GPI'),
+    ('GP_Ground', 'GPG'),
+    ('GP_Facilities', 'GPF'),
+    ('GP_Parking', 'GPP'),
+    ('GP_Study', 'GPS'),
     ('GP_Floor', 'GP tầng'),
 )
 _FILL_KEYS = ('Code_RP', 'Name', 'Address', 'District', 'Channel',

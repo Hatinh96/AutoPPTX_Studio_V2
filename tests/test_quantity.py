@@ -126,6 +126,14 @@ class QuantityScreensTests(unittest.TestCase):
         }
         self.assertEqual(screen_qty(row), 8)
 
+    def test_building_gp_note_uses_short_codes(self):
+        """Ghi chú GP theo ký hiệu cũ: GPI/GPG/GPP (không 'GP in, GP đất, GP gửi xe')."""
+        row = {'Name': 'CT5A Văn Khê', 'Channel': 'Building',
+               'GP_Inside': 3, 'GP_Ground': 3, 'GP_Parking': 3}
+        self.assertEqual(_quantity_text(row), '9 (3 GPI, 3 GPG, 3 GPP)')
+        row = {'Channel': 'University', 'GP_Study': 12, 'GP_Facilities': 1}
+        self.assertEqual(_quantity_text(row), '13 (1 GPF, 12 GPS)')
+
     def test_qty_show_hides_gp_from_screen_count(self):
         row = {'LCD': 2, 'DP': 6, 'GP': 10}
         self.assertEqual(screen_qty(row), 18)
