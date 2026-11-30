@@ -92,6 +92,75 @@ class AvatarIndexTests(unittest.TestCase):
         self.assertEqual(self.idx.resolve(None, 'CODEB'), b)
         self.assertIsNone(self.idx.resolve('', None))
 
+    def test_fuzzy_never_crosses_brand(self):
+        """HL (Highlands) không được lấy ảnh PL (Phúc Long) dù tên giống 90%."""
+        _touch_jpg(self.folder, 'PLBAUCATA.jpg')
+        _touch_jpg(self.folder, 'HLAEONMAILLHAIPHONGA.jpg')
+        self.idx.set_folder(self.folder)
+        self.assertIsNone(self.idx.find('HLBAUCAT'))
+        self.assertIsNone(self.idx.find('PLAEONMALLHAIPHONG'))
+
+    def test_fuzzy_never_crosses_numbers(self):
+        """B5 ≠ B4, CS3 ≠ CS2, N02 ≠ N03: khác số là điểm khác."""
+        _touch_jpg(self.folder, 'B4CAUGIAY.jpg')
+        _touch_jpg(self.folder, 'DHLUATCS2.jpg')
+        _touch_jpg(self.folder, 'N03DICHVONGBLOCK3A.jpg')
+        _touch_jpg(self.folder, 'THUYLOIBLOCKCA.jpg')
+        self.idx.set_folder(self.folder)
+        for code in ('B5CAUGIAY', 'DHLUATCS3', 'N02DICHVONGBLOCKA', 'THUYLOI4BLOCKA'):
+            self.assertIsNone(self.idx.find(code), code)
+
+    def test_fuzzy_rejects_other_place_same_chain(self):
+        _touch_jpg(self.folder, 'LOTTERIALEQUANGDINHA.jpg')
+        _touch_jpg(self.folder, 'LOTTERIAANPHU.jpg')
+        _touch_jpg(self.folder, 'KFCPHAMNGOCTHACHHCM.jpg')
+        _touch_jpg(self.folder, 'CT2EA.jpg')
+        self.idx.set_folder(self.folder)
+        for code in ('LOTTERIAQUANGBINH', 'LOTTERIATRANPHU', 'KFCPHAMNGOCTHACHHN', 'CT2A'):
+            self.assertIsNone(self.idx.find(code), code)
+
+    def test_fuzzy_keeps_one_letter_typo(self):
+        want = _touch_jpg(self.folder, 'CT5AVANKHUE.jpg')
+        pos = _touch_jpg(self.folder, 'POSEIDONHOTELA.jpg')
+        self.idx.set_folder(self.folder)
+        self.assertEqual(self.idx.find('CT5AVANKHE'), want)
+        self.assertEqual(self.idx.find('POSEIDENHOTEL'), pos)
+
+    def test_d_stroke_and_accents(self):
+        want = _touch_jpg(self.folder, 'HADOPARKVIEWA.jpg')
+        self.idx.set_folder(self.folder)
+        self.assertEqual(self.idx.find('HAĐOPARKVIEW'), want)
+
+    def test_block_a_avatar_named_aa(self):
+        """{Code}A với mã kết thúc bằng A: ANBINHBLOCKA → ANBINHBLOCKAA.jpg, không lấy block B."""
+        _touch_jpg(self.folder, 'ANBINHBLOCKBA.JPG')
+        own = _touch_jpg(self.folder, 'ANBINHBLOCKAA.JPG')
+        self.idx.set_folder(self.folder)
+        self.assertEqual(self.idx.find('ANBINHBLOCKA'), own)
+
+    def test_numbered_download_names(self):
+        a = _touch_jpg(self.folder, 'HLCALMETTE_15.JPG')
+        b = _touch_jpg(self.folder, 'KFCHIEPBINH (1).JPG')
+        c = _touch_jpg(self.folder, 'HLAZURAA~1.jpg')
+        self.idx.set_folder(self.folder)
+        self.assertEqual(self.idx.find('HLCALMETTE'), a)
+        self.assertEqual(self.idx.find('KFCHIEPBINH'), b)
+        self.assertEqual(self.idx.find('HLAZURA'), c)
+
+    def test_avatar_named_a_beats_numbered_photo(self):
+        own = _touch_jpg(self.folder, 'ANTRUNG2A.jpg')
+        _touch_jpg(self.folder, 'ANTRUNG2(1).jpg')
+        self.idx.set_folder(self.folder)
+        self.assertEqual(self.idx.find('ANTRUNG2'), own)
+
+    def test_duplicate_code_picks_same_file_every_time(self):
+        os.makedirs(os.path.join(self.folder, '08_DIEM_KHAC'))
+        os.makedirs(os.path.join(self.folder, 'PREMIUM BUILDING'))
+        exact = _touch_jpg(self.folder, os.path.join('PREMIUM BUILDING', 'THESUNAVENUE.jpg'))
+        _touch_jpg(self.folder, os.path.join('08_DIEM_KHAC', 'THESUNAVENUEA.jpg'))
+        self.idx.set_folder(self.folder)
+        self.assertEqual(self.idx.find('THESUNAVENUE'), exact)
+
     def test_fuzzy_via_resolve_and_ava_suffix(self):
         want = _touch_jpg(self.folder, 'TOPAZHOME2BBLOCKB2_Ava.jpg')
         self.idx.set_folder(self.folder)

@@ -7,6 +7,7 @@ import re
 import difflib
 import textwrap
 import threading
+import unicodedata
 from collections import OrderedDict
 
 from .constants import IMG_EXTS, CODE_SUFFIX_RE
@@ -1229,12 +1230,53 @@ _AVATAR_FILE_SUF = re.compile(r'(_Ava|AA|A)$', re.IGNORECASE)
 # Alias mã block/tháp → ảnh avatar của mã gốc (giống V1, không phải fuzzy).
 _AVATAR_BASE_RE = re.compile(
     r'(BLOCK|THAP|SANH|KHOI|FLAT|TOWER).*$', re.IGNORECASE)
-# Mã gần giống (TOPAZHOME2BBLOCKB1 ↔ B2). Không đủ gần → None, không lấy file đầu folder.
-_AVATAR_FUZZY_CUTOFF = 0.87
+# Ảnh đánh số khi tải/chép: "X_9.jpg", "X (2).JPG", "XA~1.jpg" → cùng mã X.
+_AVATAR_PHOTO_NO = re.compile(r'(\s*\(\d+\)|_\d+|~\d+|\s+)+$')
+# Mã gần giống chỉ để LẤY ỨNG VIÊN; nhận hay không do _avatar_fuzzy_ok quyết định.
+_AVATAR_FUZZY_CUTOFF = 0.8
+# Mã ngắn (CT2A, B5) chỉ nhận khớp đúng: lệch 1 ký tự là sang toà khác.
+_AVATAR_FUZZY_MIN_LEN = 8
 
 
 def _avatar_alnum(s):
-    return re.sub(r'[^A-Z0-9]', '', str(s or '').upper())
+    s = unicodedata.normalize('NFD', str(s or '').upper().replace('Đ', 'D'))
+    s = ''.join(ch for ch in s if unicodedata.category(ch) != 'Mn')
+    return re.sub(r'[^A-Z0-9]', '', s)
+
+
+def _edit_distance(a, b, limit=2):
+    """Levenshtein, dừng sớm khi chắc chắn > limit."""
+    if abs(len(a) - len(b)) > limit:
+        return limit + 1
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i] + [0] * len(b)
+        for j, cb in enumerate(b, 1):
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb))
+        if min(cur) > limit:
+            return limit + 1
+        prev = cur
+    return prev[-1]
+
+
+def _avatar_fuzzy_ok(code, cand):
+    """Nhận ảnh gần giống chỉ khi chắc là CÙNG điểm (lỗi chính tả / block bên cạnh).
+
+    Cùng 2 ký tự đầu (HL ≠ PL), cùng dãy số của phần toà (B5 ≠ B4, CS3 ≠ CS2),
+    phần toà lệch tối đa 1 ký tự. Phần BLOCK/THÁP/SẢNH được phép khác (block bên cạnh).
+    """
+    k, c = _avatar_alnum(code), _avatar_alnum(cand)
+    if not k or not c or k[:2] != c[:2]:
+        return False
+    kb = _avatar_alnum(_AVATAR_BASE_RE.sub('', str(code).upper())) or k
+    cb = _avatar_alnum(_AVATAR_BASE_RE.sub('', str(cand).upper())) or c
+    if re.findall(r'\d+', kb) != re.findall(r'\d+', cb):
+        return False
+    if kb == cb:
+        return True
+    if min(len(kb), len(cb)) < _AVATAR_FUZZY_MIN_LEN:
+        return False
+    return _edit_distance(kb, cb, 1) <= 1
 
 
 class AvatarIndex:
@@ -1275,22 +1317,42 @@ class AvatarIndex:
             if lk:
                 loose.setdefault(lk, path)
 
+        found = []
         if folder and os.path.isdir(folder):
             try:
-                for root, _dirs, files in os.walk(folder):
-                    for fn in files:
+                # Duyệt theo thứ tự tên: hai ảnh cùng mã luôn chọn cùng một file.
+                for root, dirs, files in os.walk(folder):
+                    dirs.sort(key=str.casefold)
+                    for fn in sorted(files, key=str.casefold):
                         if not fn.lower().endswith(IMG_EXTS):
                             continue
-                        p = os.path.join(root, fn)
                         stem = os.path.splitext(fn)[0].strip().upper()
-                        if not stem:
-                            continue
-                        put(stem, p)
-                        stripped = _AVATAR_FILE_SUF.sub('', stem).strip()
-                        if stripped and stripped != stem:
-                            put(stripped, p)
+                        if stem:
+                            found.append((stem, os.path.join(root, fn)))
             except Exception:
                 pass
+        def variants(s):
+            out = []
+            if s.endswith('AA'):                 # {Code}A với mã kết thúc bằng A (BLOCKA)
+                out.append(s[:-1])
+            out.append(_AVATAR_FILE_SUF.sub('', s).strip())
+            return [v for v in out if v]
+
+        # Ưu tiên theo tầng, tầng trước không bị tầng sau chiếm mã:
+        # 1) tên đúng ("SUNVIEWRUBYA.jpg" không chiếm mã của "SUNVIEWRUBY.jpg"),
+        # 2) tên ảnh avatar theo quy ước {Code}A / {Code}_Ava,
+        # 3) ảnh đánh số khi tải về ("X (8).JPG", "X_15.JPG").
+        for stem, p in found:
+            put(stem, p)
+        for stem, p in found:
+            for v in variants(stem):
+                put(v, p)
+        for stem, p in found:
+            plain = _AVATAR_PHOTO_NO.sub('', stem).strip()
+            if plain and plain != stem:
+                put(plain, p)
+                for v in variants(plain):
+                    put(v, p)
         self.folder = folder
         self._exact, self._loose, self._keys = exact, loose, tuple(exact)
         self._memo = {}
@@ -1336,10 +1398,11 @@ class AvatarIndex:
             if found:
                 break
         if not found:
-            cand = difflib.get_close_matches(
-                key, keys, n=1, cutoff=_AVATAR_FUZZY_CUTOFF)
-            if cand:
-                found = exact[cand[0]]
+            for cand in difflib.get_close_matches(
+                    key, keys, n=8, cutoff=_AVATAR_FUZZY_CUTOFF):
+                if _avatar_fuzzy_ok(key, cand):
+                    found = exact[cand]
+                    break
         memo[key] = found
         return found
 

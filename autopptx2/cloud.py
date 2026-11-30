@@ -595,6 +595,39 @@ class CloudClient:
                 pass
         return moved
 
+    @staticmethod
+    def _prune_removed_avatars(cache, files, files_meta):
+        """Xoá ảnh đã tải từ máy chủ mà máy chủ không còn (kho được thay mới).
+
+        Chỉ đụng file có trong meta (đã đồng bộ trước đó); ảnh người dùng tự chép
+        vào thư mục không bị xoá. Manifest rỗng → không xoá gì (phòng lỗi máy chủ).
+        """
+        if not files:
+            return 0
+        live = {f['path'] for f in files}
+        pruned = 0
+        dirs = set()
+        for rel in [r for r in files_meta if r not in live]:
+            fp = _local_path(cache, rel)
+            try:
+                os.remove(fp)
+                pruned += 1
+                dirs.add(os.path.dirname(fp))
+            except FileNotFoundError:
+                pass
+            except OSError:
+                continue
+            files_meta.pop(rel, None)
+        root = os.path.abspath(cache)
+        for d in sorted(dirs, key=len, reverse=True):
+            while os.path.abspath(d).startswith(root + os.sep):
+                try:
+                    os.rmdir(d)           # chỉ xoá thư mục đã rỗng
+                except OSError:
+                    break
+                d = os.path.dirname(d)
+        return pruned
+
     def sync_avatars(self, progress=None):
         if not self.logged_in():
             return {'ok': False, 'msg': 'Cần đăng nhập.'}
@@ -608,6 +641,7 @@ class CloudClient:
         meta = _read_json(self.avatar_meta_path())
         files_meta = meta.get('files', {})
         moved = self._migrate_supabase_layout(cache, files, files_meta)
+        pruned = self._prune_removed_avatars(cache, files, files_meta)
         to_dl, skipped, adopted = [], 0, 0
         for f in files:
             rel, sha = f['path'], f['sha']
@@ -662,6 +696,8 @@ class CloudClient:
                f'sẵn có {skipped + adopted}' + (f', {state["err"]} lỗi' if state['err'] else ''))
         if moved:
             msg += f' · chuyển {moved} ảnh từ kho cũ'
+        if pruned:
+            msg += f' · xoá {pruned} ảnh máy chủ đã bỏ'
         if progress:
             progress(1, 1, msg)
         return {'ok': state['err'] == 0 or state['ok'] > 0, 'path': cache,
