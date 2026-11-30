@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
-"""AutoPPTX MCP server — cho AI agent (Claude, Muse, …) xuất báo cáo PPTX trên AutoPPTX Web.
+"""AutoPPTX MCP server + dòng lệnh — cho AI agent (Claude, Muse, …) xuất báo cáo PPTX trên AutoPPTX Web.
 
-Chỉ dùng thư viện chuẩn Python 3.8+. Chạy qua stdio (MCP 2024-11-05 / 2025-03-26).
+Chỉ dùng thư viện chuẩn Python 3.8+.
+  Không tham số     → MCP server qua stdio (MCP 2024-11-05 / 2025-03-26).
+  Có lệnh con       → dòng lệnh, in JSON ra stdout, tiến độ ra stderr:
+    python autopptx_mcp.py whoami
+    python autopptx_mcp.py check  "Ảnh CF W45"
+    python autopptx_mcp.py export "Ảnh CF W45" --title "Báo cáo CF W45" --preset builtin:SALESKIT \\
+                                  --channel Coffee --stamp --location --out "Báo cáo"
+    python autopptx_mcp.py --help
 
 Biến môi trường:
     AUTOPPTX_API_KEY   khoá apk_… (web AutoPPTX → menu tài khoản → Khoá API cho AI agent)
@@ -28,6 +35,8 @@ BASE = os.environ.get('AUTOPPTX_URL', 'https://talent.goldenasia.vn/pptx').rstri
 KEY = os.environ.get('AUTOPPTX_API_KEY', '').strip()
 IMG_EXTS = ('.jpg', '.jpeg', '.png', '.webp')
 DONE_STATES = ('done', 'failed', 'cancelled')
+# Dòng lệnh in tiến độ ra stderr; MCP thì im lặng (stdout dành cho JSON-RPC).
+PROGRESS = lambda msg: None
 
 
 # ─────────────────────────── gọi API ───────────────────────────
@@ -166,6 +175,7 @@ def _download(jid, files, out_dir):
     saved = []
     for f in files:
         name = os.path.basename(f['name'])
+        PROGRESS(f'Tải về {name}…')
         data = call('GET', f'/jobs/{jid}/files/' + urllib.parse.quote(name), timeout=600, raw=True)
         dst = os.path.join(out_dir, name)
         with open(dst, 'wb') as fh:
@@ -176,10 +186,17 @@ def _download(jid, files, out_dir):
 
 def _wait(jid, max_wait):
     t0 = time.time()
+    last = None
     while True:
         j = call('GET', f'/jobs/{jid}').get('job', {})
         if j.get('state') in DONE_STATES or time.time() - t0 > max_wait:
             return j
+        note = j.get('msg') or j.get('state')
+        if j.get('total'):
+            note = f"{j.get('done', 0)}/{j['total']} · {note}"
+        if note != last:
+            PROGRESS(note)
+            last = note
         time.sleep(3)
 
 
@@ -192,10 +209,12 @@ def t_export_report(a):
         if a.get(k):
             body[k] = a[k]
     jid = call('POST', '/jobs', body)['id']
+    PROGRESS(f'Lần xuất {jid}: tải {len(photos)} ảnh lên…')
     try:
         total = sum(os.path.getsize(p) for _, p in photos)
         lock = threading.Lock()
         errs = []
+        sent = [0]
 
         def up(item):
             rel, full = item
@@ -208,6 +227,10 @@ def t_export_report(a):
             except ApiErr as e:
                 with lock:
                     errs.append(f'{rel}: {e}')
+            with lock:
+                sent[0] += 1
+                if sent[0] % 25 == 0 or sent[0] == len(photos):
+                    PROGRESS(f'Đã tải {sent[0]}/{len(photos)} ảnh')
         with ThreadPoolExecutor(4) as ex:
             list(ex.map(up, photos))
         if len(errs) == len(photos):
@@ -353,8 +376,126 @@ def main():
                     reply(r.get('id'), error={'code': -32603, 'message': str(e)})
 
 
+# ─────────────────────────── dòng lệnh ───────────────────────────
+def _val(v):
+    """--set k=v: số, true/false, JSON, hoặc chuỗi."""
+    try:
+        return json.loads(v)
+    except ValueError:
+        return v
+
+
+def _put(d, dotted, v):
+    keys = dotted.split('.')
+    for k in keys[:-1]:
+        d = d.setdefault(k, {})
+    d[keys[-1]] = v
+
+
+def cli(argv):
+    global KEY, BASE, PROGRESS
+    import argparse
+    ap = argparse.ArgumentParser(
+        prog='autopptx_mcp.py',
+        description='Xuất báo cáo hình ảnh PPTX trên AutoPPTX Web bằng khoá API. '
+                    'Không có lệnh con → chạy MCP server (stdio). Kết quả in JSON ra stdout.',
+        epilog='Khoá: --key hoặc biến AUTOPPTX_API_KEY (web AutoPPTX → menu tài khoản → '
+               'Khoá API cho AI agent). Tên ảnh phải bắt đầu bằng Code_RP, vd HLBAUCAT_1.jpg.')
+    ap.add_argument('--key', help='khoá apk_… (mặc định lấy AUTOPPTX_API_KEY)')
+    ap.add_argument('--url', help=f'máy chủ (mặc định {BASE})')
+    ap.add_argument('--quiet', action='store_true', help='không in tiến độ ra stderr')
+    sub = ap.add_subparsers(dest='cmd', metavar='LỆNH')
+    sub.add_parser('whoami', help='tài khoản + FILE TỔNG đang dùng')
+    sub.add_parser('presets', help='danh sách mẫu slide (id cho --preset)')
+    sub.add_parser('backgrounds', help='danh sách ảnh nền (path cho --background)')
+    sub.add_parser('filters', help='kênh / tỉnh / quận trong FILE TỔNG')
+    p = sub.add_parser('check', help='kiểm tra thư mục ảnh trước khi xuất (chỉ gửi tên file)')
+    p.add_argument('folder')
+    p.add_argument('--preset')
+    p.add_argument('--no-recursive', action='store_true', help='bỏ thư mục con')
+    p = sub.add_parser('export', help='tải ảnh lên, xuất PPTX, lưu về máy')
+    p.add_argument('folder')
+    p.add_argument('--title', help='tên báo cáo / file (mặc định tên thư mục)')
+    p.add_argument('--preset', help='id mẫu, vd builtin:SALESKIT')
+    p.add_argument('--background', help='path ảnh nền')
+    p.add_argument('--channel', help='chỉ kênh này (xem lệnh filters)')
+    p.add_argument('--city', help='chỉ tỉnh/thành này')
+    p.add_argument('--district', help='chỉ quận/huyện này')
+    p.add_argument('--per-slide', type=int, help='số ảnh mỗi slide (1–9)')
+    p.add_argument('--stamp', action='store_true', help='đóng dấu ngày giờ')
+    p.add_argument('--location', action='store_true', help='in địa điểm theo GPS')
+    p.add_argument('--minimap', action='store_true', help='mini-map góc ảnh')
+    p.add_argument('--set', action='append', default=[], metavar='KHOÁ=GIÁ_TRỊ',
+                   help='ghi đè tuỳ chọn khác, vd --set slides_per_file=200 --set fx.add_background=true')
+    p.add_argument('--order-list', help='file .xlsx xếp thứ tự slide')
+    p.add_argument('--out', help='thư mục lưu PPTX (mặc định thư mục ảnh)')
+    p.add_argument('--no-wait', action='store_true', help='tải ảnh, bắt đầu xuất rồi thoát (in id)')
+    p.add_argument('--max-wait', type=int, default=1500, help='chờ tối đa bao nhiêu giây (1500)')
+    p.add_argument('--no-recursive', action='store_true', help='bỏ thư mục con')
+    p = sub.add_parser('status', help='trạng thái một lần xuất')
+    p.add_argument('job_id')
+    sub.add_parser('jobs', help='20 lần xuất gần nhất')
+    p = sub.add_parser('download', help='tải kết quả lần xuất đã xong')
+    p.add_argument('job_id')
+    p.add_argument('--out', default='.', help='thư mục lưu (mặc định thư mục hiện tại)')
+    p = sub.add_parser('cancel', help='huỷ lần xuất')
+    p.add_argument('job_id')
+    a = ap.parse_args(argv)
+    if not a.cmd:
+        ap.print_help()
+        return 2
+
+    if a.key:
+        KEY = a.key.strip()
+    if a.url:
+        BASE = a.url.rstrip('/')
+    if not a.quiet:
+        PROGRESS = lambda msg: print(f'· {msg}', file=sys.stderr, flush=True)
+
+    if a.cmd == 'export':
+        ov = {}
+        for k, v in (('channel_filter', a.channel), ('city_filter', a.city),
+                     ('district_filter', a.district), ('n_per_slide', a.per_slide)):
+            if v not in (None, ''):
+                ov[k] = v
+        for flag, k in ((a.stamp, 'use_timestamp'), (a.location, 'stamp_location'), (a.minimap, 'minimap')):
+            if flag:
+                ov.setdefault('fx', {})[k] = True
+        for s in a.set:
+            k, eq, v = s.partition('=')
+            if not eq or not k.strip():
+                print(f'--set cần dạng KHOÁ=GIÁ_TRỊ: {s}', file=sys.stderr)
+                return 2
+            _put(ov, k.strip(), _val(v.strip()))
+        args = {'folder': a.folder, 'title': a.title, 'preset_id': a.preset, 'background': a.background,
+                'overrides': ov or None, 'order_list': a.order_list, 'out_dir': a.out,
+                'wait': not a.no_wait, 'max_wait_seconds': a.max_wait, 'recursive': not a.no_recursive}
+        fn = t_export_report
+    elif a.cmd == 'check':
+        args, fn = {'folder': a.folder, 'preset_id': a.preset, 'recursive': not a.no_recursive}, t_check_photos
+    elif a.cmd in ('status', 'cancel'):
+        args, fn = {'job_id': a.job_id}, (t_job_status if a.cmd == 'status' else t_cancel_job)
+    elif a.cmd == 'download':
+        args, fn = {'job_id': a.job_id, 'out_dir': a.out}, t_download_job
+    else:
+        args, fn = {}, {'whoami': t_whoami, 'presets': t_list_presets, 'backgrounds': t_list_backgrounds,
+                        'filters': t_list_filters, 'jobs': t_list_jobs}[a.cmd]
+    try:
+        res = fn({k: v for k, v in args.items() if v is not None})
+    except (ApiErr, OSError, KeyError, ValueError) as e:
+        print(json.dumps({'ok': False, 'error': str(e)}, ensure_ascii=False, indent=1))
+        return 1
+    print(json.dumps(res, ensure_ascii=False, indent=1))
+    if isinstance(res, dict) and (res.get('job') or {}).get('state') in ('failed', 'cancelled'):
+        return 1
+    return 0
+
+
 if __name__ == '__main__':
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
+        sys.stderr.reconfigure(encoding='utf-8')
         sys.stdin.reconfigure(encoding='utf-8')
+    if len(sys.argv) > 1:
+        sys.exit(cli(sys.argv[1:]))
     main()

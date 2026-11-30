@@ -37,6 +37,24 @@ lấy từ FILE TỔNG, đóng dấu ngày giờ / địa điểm GPS.
 
 Huỷ: `POST /api/jobs/{id}/cancel`. Danh sách: `GET /api/jobs`. Mỗi người tối đa 3 lần xuất chưa xong.
 
+## Cách nhanh nhất: dòng lệnh (agent có máy / terminal riêng)
+
+Không cần tự viết code gọi API — tải một file Python (chỉ thư viện chuẩn, Python 3.8+):
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/Hatinh96/AutoPPTX_Studio_V2/master/mcp/autopptx_mcp.py
+export AUTOPPTX_API_KEY=apk_…          # hoặc thêm --key apk_… vào mỗi lệnh
+python3 autopptx_mcp.py whoami
+python3 autopptx_mcp.py check  "Ảnh CF W45"            # mã không có trong FILE TỔNG / thiếu avatar
+python3 autopptx_mcp.py export "Ảnh CF W45" --title "Báo cáo CF W45" \
+        --preset builtin:SALESKIT --channel Coffee --stamp --location --out "Báo cáo"
+python3 autopptx_mcp.py --help                         # mọi lệnh: presets, backgrounds, filters, jobs, status, download, cancel
+```
+
+Kết quả in **JSON ra stdout** (`saved_files` là đường dẫn PPTX đã lưu); tiến độ in ra stderr;
+lỗi → `{"ok": false, "error": "…"}` và mã thoát 1. Tuỳ chọn khác: `--set slides_per_file=200`,
+`--set fx.minimap=true`, `--per-slide 4`, `--city`, `--district`, `--background`, `--order-list list.xlsx`.
+
 ## `overrides` hay dùng
 
 | Khoá | Ý nghĩa |

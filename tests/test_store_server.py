@@ -576,6 +576,56 @@ class StoreServerTest(unittest.TestCase):
             self.assertGreaterEqual(len(Presentation(pptx[0]).slides), 2)
             self.assertTrue(out[6]['result']['isError'])
 
+    def test_mcp_cli_exports_with_api_key(self):
+        """Dòng lệnh: `autopptx_mcp.py check/export/status` — cho agent có máy riêng (Muse…)."""
+        import subprocess
+        from pptx import Presentation
+        if not getattr(type(self), '_worker', None):
+            type(self)._worker = threading.Thread(target=self.S.job_worker, daemon=True)
+            type(self)._worker.start()
+        hdr = {'X-File-Name': urllib.parse.quote('Cli.xlsx')}
+        st, d = self.req('PUT', '/api/excel?target=all', self.admin, make_xlsx(['CLI01', 'CLI02']), hdr)
+        self.assertEqual(st, 200, d)
+        st, d = self.req('POST', '/api/me/keys', self.staff, {'name': 'CLI test'})
+        key = d['key']
+        script = os.path.join(ROOT, 'mcp', 'autopptx_mcp.py')
+        env = {k: v for k, v in os.environ.items() if k != 'AUTOPPTX_API_KEY'}
+        env['PYTHONIOENCODING'] = 'utf-8'
+
+        def run(*args):
+            p = subprocess.run([sys.executable, script, '--url', self.base, '--key', key, *args],
+                               capture_output=True, text=True, encoding='utf-8', env=env, timeout=300)
+            return p.returncode, json.loads(p.stdout), p.stderr
+
+        with tempfile.TemporaryDirectory() as td:
+            pdir = os.path.join(td, 'Ảnh CLI')
+            os.makedirs(pdir)
+            for name in ('CLI01_1.jpg', 'CLI01_2.jpg', 'CLI02 (1).jpg'):
+                with open(os.path.join(pdir, name), 'wb') as f:
+                    f.write(make_jpeg(320, 240))
+            rc, d, _ = run('whoami')
+            self.assertEqual((rc, d['email']), (0, 'staff@x.vn'))
+            rc, d, _ = run('check', pdir)
+            self.assertEqual((rc, d['photos'], d['codes_not_in_file_tong']), (0, 3, []))
+            out = os.path.join(td, 'Báo cáo')
+            rc, d, err = run('export', pdir, '--title', 'CLI W45', '--per-slide', '2', '--stamp',
+                             '--set', 'slides_per_file=0', '--out', out, '--max-wait', '180')
+            self.assertEqual(rc, 0, (d, err))
+            self.assertEqual(d['job']['state'], 'done')
+            self.assertIn('tải 3 ảnh', err)                  # tiến độ ra stderr, không lẫn JSON
+            pptx = os.path.join(out, 'CLI W45.pptx')
+            self.assertIn(pptx, d['saved_files'])
+            self.assertGreaterEqual(len(Presentation(pptx).slides), 2)
+            rc, d, _ = run('status', d['job_id'])
+            self.assertEqual((rc, d['state']), (0, 'done'))
+            # lỗi trả JSON {ok:false} + mã thoát 1
+            rc, d, _ = run('check', os.path.join(td, 'khong-co'))
+            self.assertEqual((rc, d['ok']), (1, False))
+            p = subprocess.run([sys.executable, script, '--url', self.base, 'whoami'],
+                               capture_output=True, text=True, encoding='utf-8', env=env, timeout=60)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn('AUTOPPTX_API_KEY', json.loads(p.stdout)['error'])
+
     def test_analyze_groups_from_names(self):
         """Trang biên tập: gửi tên ảnh (chưa tải lên) → nhóm theo mã, khớp Excel, avatar."""
         hdr = {'X-File-Name': urllib.parse.quote('An.xlsx')}
