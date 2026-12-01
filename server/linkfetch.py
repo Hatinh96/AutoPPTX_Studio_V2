@@ -165,6 +165,61 @@ def fetch_head(entry, n=196608):
         raise LinkError(f'Không kết nối được: {e.reason}') from None
 
 
+DOC_EXTS = ('.xlsx', '.xlsm')
+
+
+def fetch_document(link, exts=DOC_EXTS, limit=30 * 1024 * 1024):
+    """Tải MỘT file tài liệu (vd Excel list bán hàng) từ link chia sẻ → (tên file, bytes).
+
+    Google Sheets được xuất ra .xlsx. Link phải là file (không phải thư mục), chia sẻ «Bất kỳ ai có liên kết».
+    """
+    link = normalize(link)
+    p = provider(link)
+    if p == 'gdrive':
+        u = urllib.parse.urlsplit(link)
+        m = re.search(r'/spreadsheets/d/([A-Za-z0-9_-]{10,})', u.path)
+        if m:
+            data = _get(f'https://docs.google.com/spreadsheets/d/{m.group(1)}/export?format=xlsx',
+                        timeout=120, limit=limit)
+            if not data.startswith(b'PK'):
+                raise LinkError('Không tải được Google Sheets — bật chia sẻ «Bất kỳ ai có đường liên kết».')
+            return 'Google Sheets.xlsx', data
+        fid = _gdrive_file_id(link)
+        if not fid:
+            raise LinkError('Gửi link của FILE Excel (không phải thư mục).')
+        req = urllib.request.Request(_gdrive_dl(fid), headers={'User-Agent': UA})
+        try:
+            with _OPENER.open(req, timeout=120) as r:
+                cd = r.headers.get('Content-Disposition') or ''
+                data = r.read(limit + 1)
+        except urllib.error.HTTPError as e:
+            raise LinkError(f'Không mở được file Google Drive (HTTP {e.code}) — bật chia sẻ.') from None
+        except urllib.error.URLError as e:
+            raise LinkError(f'Không kết nối được: {e.reason}') from None
+        mm = re.search(r"filename\*=UTF-8''([^;]+)", cd) or re.search(r'filename="([^"]+)"', cd)
+        name = urllib.parse.unquote(mm.group(1)).strip() if mm else 'list.xlsx'
+    elif p == 'onedrive':
+        try:
+            tok = _json('https://api-badgerp.svc.ms/v1.0/token', {'Content-Type': 'application/json'},
+                        json.dumps({'appId': ONEDRIVE_BADGER_APP}).encode())['token']
+        except (LinkError, KeyError) as e:
+            raise LinkError(f'Không lấy được quyền đọc OneDrive ({e}).') from None
+        h = {'Authorization': 'Badger ' + tok, 'Prefer': 'autoredeem'}
+        item = _json(f'{ODP}/shares/{_share_id(link)}/driveitem', h)
+        if 'file' not in item or not item.get('@content.downloadUrl'):
+            raise LinkError('Gửi link của FILE Excel (không phải thư mục).')
+        name = item.get('name') or 'list.xlsx'
+        data = _get(item['@content.downloadUrl'], timeout=120, limit=limit)
+    else:
+        raise LinkError('File trên SharePoint chưa hỗ trợ — gửi file Excel trực tiếp cho AI, hoặc để trên '
+                        'Google Drive / OneDrive cá nhân.')
+    if len(data) > limit:
+        raise LinkError('File quá lớn.')
+    if not name.lower().endswith(tuple(exts)) or not data.startswith(b'PK'):
+        raise LinkError(f'«{name}» không phải file Excel .xlsx.')
+    return name, data
+
+
 # ─────────────────────────── file nén ───────────────────────────
 _locks = {}
 _locks_guard = threading.Lock()

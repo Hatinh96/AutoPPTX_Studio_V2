@@ -57,6 +57,13 @@ Link có thể là thư mục, **file nén .zip / .rar / .7z** (máy chủ tự 
 - **Xem ảnh để đếm tivi**: `POST /api/link/photos` `{"link": "…", "codes": ["HLBAUCAT"], "max_images": 12}` → ảnh
   thu nhỏ (base64 JPEG) + `screens` (số màn theo FILE TỔNG) mỗi mã — AI nhìn ảnh, đếm màn, báo mã thiếu ảnh.
 
+### So sánh list bán hàng với FILE TỔNG + ảnh
+
+`POST /api/compare/list` `{"codes": ["HLBAUCAT", …] | "list_link": "<link Excel trên Drive / OneDrive / Google
+Sheets>", "link": "<link ảnh, tuỳ chọn>"}` → theo kênh: điểm đủ ảnh / thiếu ảnh (cần theo số màn, đang có),
+mã không có trong FILE TỔNG, điểm tạm off, mã có ảnh nhưng không nằm trong list. Xuất chỉ các điểm trong list:
+`POST /api/jobs/{id}/link` thêm `"codes": [...]`. MCP: `autopptx_compare_list`, `autopptx_export_from_link` (`codes`).
+
 ### Thiết kế slide kiểu Canva (chữ, hình, logo tự do)
 
 - Bố cục có thêm `layout.extras` — danh sách phần tử `{id, type: text|rect|ellipse|line|image, x, y, w, h (inch),

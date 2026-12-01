@@ -948,7 +948,35 @@ def _looks_like_image(b):
     return b.startswith(_IMG_MAGIC) or (b[:4] == b'RIFF' and b[8:12] == b'WEBP')
 
 
-def link_import(jid, link, start):
+def filter_entries_by_codes(con, uid, entries, codes):
+    """Chỉ giữ ảnh của các mã trong `codes` (vd list bán hàng). Mã ảnh ghép gần đúng với FILE TỔNG cũng tính."""
+    want = {re.sub(r'\s+', '', str(c)).upper() for c in codes or [] if str(c).strip()}
+    if not want:
+        return entries
+    P = _pipeline()
+    from autopptx2.datasource import image_group_code, match_row
+    src = None
+    row_x = Handler.excel_for(con, uid) if uid else None
+    if row_x:
+        try:
+            src = sources_cached(con, row_x)
+        except Exception:
+            src = None
+    keep, memo = [], {}
+    for e in entries:
+        code = str(image_group_code(e['rel']) or '').upper()
+        if code not in memo:
+            ok = code in want
+            if not ok and src is not None and code:
+                _r, mc, kind = match_row(code, src.by_code, src.merged)
+                ok = kind != 'none' and str(mc or '').upper() in want
+            memo[code] = ok
+        if memo[code]:
+            keep.append(e)
+    return keep
+
+
+def link_import(jid, link, start, codes=None):
     """Chạy nền: đọc thư mục chia sẻ → tải ảnh vào job → (tuỳ chọn) đưa vào hàng đợi xuất."""
     from concurrent.futures import ThreadPoolExecutor
     LF = _linkfetch()
@@ -974,6 +1002,11 @@ def link_import(jid, link, start):
         prov, entries = LF.list_photos(link, link_workdir(link))
         if not entries:
             return fail('Không có ảnh .jpg/.png/.webp trong link (kể cả thư mục con).')
+        if codes:
+            r0 = con.execute('SELECT user_id FROM jobs WHERE id=?', (jid,)).fetchone()
+            entries = filter_entries_by_codes(con, r0['user_id'] if r0 else None, entries, codes)
+            if not entries:
+                return fail('Không có ảnh nào thuộc các mã đã chọn trong link.')
         known = sum(e.get('size') or 0 for e in entries)
         if known > JOB_MAX_GB * 1024 ** 3:
             return fail(f'Ảnh trong link quá {JOB_MAX_GB:g} GB — chia nhỏ báo cáo.')
@@ -1389,6 +1422,7 @@ REMOTE_MCP_INSTRUCTIONS = (
     'autopptx_request_feature. Mỗi người dùng có mặc định riêng (mẫu, nền, tuỳ chọn, ghi chú): đọc bằng '
     'autopptx_get_default khi bắt đầu; người dùng nói «từ nay / mặc định…» thì autopptx_save_default. '
     'Muốn thêm chữ / logo / khung / đổi vị trí, màu trên slide (như Canva) thì dùng autopptx_design. '
+    'Người dùng gửi LIST BÁN HÀNG (Excel) để so với tool / FILE TỔNG / ảnh: autopptx_compare_list. '
     'XÁC NHẬN MỘT LẦN: trước lần xuất ĐẦU TIÊN trong cuộc trò chuyện, gọi autopptx_get_default + '
     'autopptx_check_link rồi tóm tắt trong MỘT tin nhắn ngắn: số ảnh / số mã, mẫu, ảnh nền, đóng ngày giờ '
     '(bật/tắt), in địa chỉ GPS (bật/tắt + số ảnh không có GPS theo exif), mã lạ / thiếu avatar — rồi hỏi '
@@ -1419,6 +1453,16 @@ REMOTE_TOOLS = [
      'Kiểm tra link thư mục ảnh TRƯỚC khi xuất: số ảnh, số slide, mã không có trong FILE TỔNG, mã ghép gần đúng, '
      'mã thiếu avatar, exif (bao nhiêu ảnh có GPS để in địa chỉ / có ngày chụp). Không xuất gì.',
      _O(['link'], link=_LINK, preset_id=_T('Mẫu slide (tuỳ chọn)')), 'mt_check_link'),
+    ('autopptx_compare_list',
+     'SO SÁNH LIST BÁN HÀNG (list điểm đã bán / cần nghiệm thu) với FILE TỔNG và ảnh trong link: theo từng kênh — '
+     'điểm đủ ảnh, điểm THIẾU ẢNH (cần bao nhiêu theo số màn, đang có bao nhiêu), mã KHÔNG CÓ TRONG FILE TỔNG, '
+     'điểm tạm off, và mã CÓ ẢNH NHƯNG KHÔNG NẰM TRONG LIST. Người dùng gửi file Excel: tự đọc cột Code_RP / mã '
+     'điểm trong file rồi truyền codes; hoặc file nằm trên Drive / OneDrive thì truyền list_link. Không xuất gì.',
+     _O(codes={'type': 'array', 'items': {'type': 'string'},
+               'description': 'Mã điểm (Code_RP) trong list bán hàng, đọc từ file người dùng gửi'},
+        list_link=_T('Link file Excel list bán hàng trên Google Drive / OneDrive / Google Sheets (thay cho codes)'),
+        link=_T('Link thư mục / file nén ẢNH để kiểm tra thiếu ảnh (tuỳ chọn; bỏ trống = chỉ đối chiếu mã)')),
+     'mt_compare_list'),
     ('autopptx_check_file_names',
      'Kiểm tra danh sách TÊN file ảnh (không cần ảnh): mã không có trong FILE TỔNG, mã thiếu avatar, số slide.',
      _O(['file_names'], file_names={'type': 'array', 'items': {'type': 'string'},
@@ -1435,6 +1479,9 @@ REMOTE_TOOLS = [
         city=_T('Chỉ xuất tỉnh/thành này (tuỳ chọn)'),
         district=_T('Chỉ xuất quận/huyện này (tuỳ chọn)'),
         per_slide=_I('Số ảnh mỗi slide 1–9 (tuỳ chọn, mặc định theo mẫu)'),
+        codes={'type': 'array', 'items': {'type': 'string'},
+               'description': 'CHỈ xuất ảnh của các mã này (vd các điểm trong list bán hàng sau autopptx_compare_list); '
+                              'bỏ trống = mọi ảnh trong link'},
         slides_per_file=_I('Tách file mỗi N slide, vd 200 (0 = một file)'),
         stamp_datetime=_B('Đóng dấu ngày giờ chụp (EXIF) lên ảnh. Bỏ trống = theo mặc định (autopptx_get_default.stamps)'),
         stamp_location=_B('In địa chỉ theo GPS (EXIF) của ảnh. Bỏ trống = theo mặc định'),
@@ -2056,6 +2103,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_jobs(con, u, p[len('/jobs'):], q)
             if p == '/link/list' and m == 'POST':
                 return self.api_link_list()
+            if p == '/compare/list' and m == 'POST':
+                return self.api_compare_list(con, u)
             if p == '/link/photos' and m == 'POST':
                 return self.api_link_photos(con, u)
             if p == '/activity' and m == 'GET':
@@ -2492,10 +2541,14 @@ class Handler(BaseHTTPRequestHandler):
                 link = _linkfetch().normalize(body.get('link'))
             except _linkfetch().LinkError as e:
                 raise ApiError(400, str(e))
+            codes = body.get('codes') or []
+            if isinstance(codes, str):
+                codes = re.split(r'[\s,;|]+', codes)
+            codes = [str(c) for c in codes if str(c).strip()][:20000]
             _link_busy.add(jid)
             with open(os.path.join(d, 'link.json.part'), 'w', encoding='utf-8') as f:
-                json.dump({'link': link}, f)
-            threading.Thread(target=link_import, args=(jid, link, body.get('start', True) is not False),
+                json.dump({'link': link, 'codes': len(codes)}, f)
+            threading.Thread(target=link_import, args=(jid, link, body.get('start', True) is not False, codes),
                              daemon=True, name=f'link-{jid}').start()
             return self.send_json({'ok': True, 'msg': 'Đang lấy ảnh từ link…'})
         if jid in _link_busy and m in ('PUT', 'POST') and sub != '/cancel':
@@ -2971,6 +3024,108 @@ class Handler(BaseHTTPRequestHandler):
                                'notes': notes,
                                'msg': 'Đã lưu mặc định chung cho cả công ty.' if company else
                                'Đã lưu mặc định cho AI.'})
+
+    # ── so sánh list bán hàng với FILE TỔNG + ảnh (giống «FILE SO SÁNH CODE» của app máy tính) ──
+    def api_compare_list(self, con, u):
+        """codes (mảng / chuỗi) hoặc list_link (Excel trên Drive / OneDrive) + link ảnh (tuỳ chọn).
+
+        Trả theo kênh: đủ ảnh / thiếu ảnh / không có trong FILE TỔNG / tạm off; thêm mã có ảnh nhưng
+        không nằm trong list. Chưa có ảnh (không truyền link) thì chỉ đối chiếu mã với FILE TỔNG.
+        """
+        d = self.read_json_big()
+        P = _pipeline()
+        from autopptx2.datasource import ExcelSource, compare_list_with_master, build_merged_groups, match_row
+        row_x = self.excel_for(con, u['id'])
+        if not row_x:
+            raise ApiError(400, 'Chưa có FILE TỔNG trên máy chủ cho tài khoản này — báo quản trị.')
+        src = sources_cached(con, row_x)
+        list_name = ''
+        if d.get('list_link'):
+            LF = _linkfetch()
+            try:
+                list_name, data = LF.fetch_document(d['list_link'])
+            except LF.LinkError as e:
+                raise ApiError(400, str(e))
+            import tempfile
+            fd, tmp = tempfile.mkstemp(suffix='.xlsx')
+            try:
+                with os.fdopen(fd, 'wb') as f:
+                    f.write(data)
+                ls = ExcelSource()
+                if not ls.load_compare_list(tmp):
+                    raise ApiError(400, f'Không đọc được list: {ls.error or "không thấy cột Code_RP"}.')
+                list_rows = list(ls.rows) + list(getattr(ls, 'off_rows', None) or [])
+            finally:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        else:
+            raw = d.get('codes') or []
+            if isinstance(raw, str):
+                raw = re.split(r'[\s,;|]+', raw)
+            codes = [re.sub(r'\s+', '', str(c)).upper() for c in raw if str(c).strip()][:20000]
+            if not codes:
+                raise ApiError(400, 'Cần codes (danh sách Code_RP trong list bán hàng) hoặc list_link (file Excel).')
+            list_rows = [{'Code_RP': c} for c in codes]
+        groups, photos_state = {}, 'none'
+        if d.get('link'):
+            LF = _linkfetch()
+            try:
+                link = LF.normalize(d.get('link'))
+            except LF.LinkError as e:
+                raise ApiError(400, str(e))
+            try:
+                wait = max(0.0, min(600.0, float(d.get('wait', 600))))
+            except (TypeError, ValueError):
+                wait = 600.0
+            st = link_list_async(link, wait)
+            if st['state'] == 'error':
+                raise ApiError(400, st['error'])
+            if st['state'] != 'ready':
+                return self.send_json({'ok': True, 'state': 'preparing',
+                                       'msg': 'Đang tải / giải nén ảnh trong link — gọi lại sau khoảng 10 giây.'})
+            groups = P.group_names([e['rel'] for e in st['entries']])
+            photos_state = 'checked'
+        ex = src.excel
+        master = ex.by_code(None)
+        merged = build_merged_groups(master)
+        off = {}
+        for r in getattr(ex, 'off_rows', None) or []:
+            off.setdefault(str(r.get('Code_RP') or '').strip().upper(), r)
+        rep_ = compare_list_with_master(list_rows, master, groups, merged, check_images=bool(groups) or
+                                        bool(d.get('link')), off_by_code=off)
+        in_list = set()
+        for r in rep_['rows']:
+            in_list.add(r['code'].upper())
+            if r.get('matched_code'):
+                in_list.add(r['matched_code'].upper())
+        extra = []
+        for code, files in groups.items():
+            _r, mc, kind = match_row(code, master, merged)
+            if code.upper() not in in_list and str(mc or '').upper() not in in_list:
+                extra.append({'code': code, 'photos': len(files),
+                              'in_file_tong': kind != 'none', 'name': str((_r or {}).get('Name') or '')[:80]})
+        lim = 300
+        pick = lambda st_: [{k: r[k] for k in ('code', 'matched_code', 'name', 'district', 'channel', 'required',
+                                                 'photos', 'missing') if r.get(k) not in (None, '')}
+                            for r in rep_['rows'] if r['status'] == st_]
+        miss, nim, offl, okl = pick('missing'), pick('not_in_master'), pick('off'), pick('ok')
+        out = {'ok': True, 'state': 'ready', 'list_name': list_name, 'file_tong': row_x['file_name'],
+               'photos_checked': photos_state == 'checked',
+               'summary': {k: rep_[k] for k in ('n_list', 'n_master_matches', 'n_not_in_master', 'n_off',
+                                                'n_ok_sites', 'n_missing_sites', 'n_required', 'n_photos',
+                                                'n_missing_images')},
+               'extra_photo_codes_count': len(extra),
+               'channels': rep_['channels'],
+               'missing_photos': miss[:lim], 'not_in_file_tong': nim[:lim], 'off': offl[:lim],
+               'extra_photo_codes': extra[:lim], 'ok_codes': [r['code'] for r in okl][:2000],
+               'truncated': any(len(x) > lim for x in (miss, nim, offl, extra))}
+        with _write_lock:
+            audit(con, u['id'], 'compare-list', f'{rep_["n_list"]} mã · {rep_["n_missing_sites"]} thiếu ảnh · '
+                                               f'{rep_["n_not_in_master"]} ngoài FILE TỔNG')
+            con.commit()
+        return self.send_json(out)
 
     # ── toạ độ GPS → địa chỉ (trang web xem trước dấu địa điểm; cùng cache với lúc xuất) ──
     def api_geo_reverse(self, q):
@@ -3640,6 +3795,21 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         out['exif'] = exif_summary(ex)
         return out
 
+    def mt_compare_list(self, a):
+        body = {k: a[k] for k in ('codes', 'list_link', 'link') if a.get(k)}
+        if isinstance(body.get('codes'), str):
+            body['codes'] = [c for c in re.split(r'[\s,;|]+', body['codes']) if c]
+        body['wait'] = MCP_WAIT
+        d = self.loop('POST', '/compare/list', body, timeout=120)
+        if d.get('state') == 'preparing':
+            return {'state': 'preparing', 'msg': d.get('msg'),
+                    'next': 'Gọi lại autopptx_compare_list với cùng tham số sau khoảng 10 giây.'}
+        d.pop('ok', None)
+        d['how'] = ('Báo người dùng theo từng kênh (channels): số điểm, đủ ảnh, thiếu ảnh, ngoài FILE TỔNG, off. Liệt kê '
+                    'mã thiếu ảnh (cần / có), mã không có trong FILE TỔNG (có thể sai mã), mã có ảnh mà không thuộc '
+                    'list (chụp thừa / sai điểm). Rồi hỏi có muốn xuất báo cáo không.')
+        return d
+
     def mt_check_names(self, a):
         names = [str(x) for x in (a.get('file_names') or []) if str(x).strip()][:20000]
         if not names:
@@ -3682,7 +3852,10 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             body['texts'] = a['texts']
         jid = self.loop('POST', '/jobs', body)['id']
         try:
-            self.loop('POST', f'/jobs/{jid}/link', {'link': a['link'], 'start': True})
+            lb = {'link': a['link'], 'start': True}
+            if a.get('codes'):
+                lb['codes'] = a['codes']
+            self.loop('POST', f'/jobs/{jid}/link', lb)
         except ApiError:
             try:
                 self.loop('POST', f'/jobs/{jid}/cancel')

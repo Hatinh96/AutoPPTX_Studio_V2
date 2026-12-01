@@ -260,7 +260,8 @@ class DesignServerTest(T.RemoteMcpTest):
         err, r = self.tool(at, 'autopptx_delete_jobs', {'job_id': ids[1]})
         self.assertFalse(err, r)
         st, r = self.req('POST', '/api/jobs/cleanup', sess, {'all': True})       # người thường: chỉ của mình
-        self.assertEqual((st, r['deleted']), (200, 1))
+        self.assertEqual(st, 200)
+        self.assertGreaterEqual(r['deleted'], 1)                     # còn lần xuất của bài khác trên cùng máy chủ thử
         st, d = self.req('GET', '/api/jobs', at)
         self.assertFalse({j['id'] for j in d['jobs']} & set(ids))
         self.assertFalse(any(os.path.isdir(self.S.job_dir(i)) for i in ids))
@@ -271,6 +272,49 @@ class DesignServerTest(T.RemoteMcpTest):
         self.assertEqual(st, 403)
         st, r = self.req('POST', '/api/jobs/cleanup', self.admin, {'all': True})
         self.assertEqual(st, 200, r)
+
+    def test_compare_sales_list(self):
+        """AI so list bán hàng với FILE TỔNG + ảnh: đủ ảnh, thiếu, ngoài FILE TỔNG, ảnh thừa ngoài list."""
+        _, tok = self.full_connect()
+        at = tok['access_token']
+        err, r = self.tool(at, 'autopptx_compare_list', {
+            'codes': ['lnk01', 'LNK02', 'LNK99'], 'link': 'https://drive.google.com/drive/folders/abc'})
+        self.assertFalse(err, r)
+        s = r['summary']
+        self.assertEqual((s['n_list'], s['n_ok_sites'], s['n_not_in_master']), (3, 2, 1), r)
+        self.assertEqual([x['code'] for x in r['not_in_file_tong']], ['LNK99'])
+        self.assertEqual([x['code'] for x in r['extra_photo_codes']], ['KHONGCO'])
+        self.assertEqual(r['channels'][0]['channel'], 'Building')
+        # chỉ đối chiếu mã (không có link ảnh)
+        err, r = self.tool(at, 'autopptx_compare_list', {'codes': 'LNK01, LNK99'})
+        self.assertFalse(r['photos_checked'])
+        self.assertEqual(r['summary']['n_missing_sites'], 0)
+        # list là file Excel trên Drive
+        from test_store_server import make_xlsx
+        lf = sys.modules['linkfetch']
+        lf.fetch_document = lambda link, *a, **k: ('List W48.xlsx', make_xlsx(['LNK02', 'LNK77']))
+        try:
+            err, r = self.tool(at, 'autopptx_compare_list', {
+                'list_link': 'https://drive.google.com/file/d/LISTFILE123456/view',
+                'link': 'https://drive.google.com/drive/folders/abc'})
+        finally:
+            del lf.fetch_document
+        self.assertFalse(err, r)
+        self.assertEqual((r['list_name'], r['summary']['n_list'], r['summary']['n_not_in_master']),
+                         ('List W48.xlsx', 2, 1))
+        self.assertEqual({x['code'] for x in r['extra_photo_codes']}, {'LNK01', 'KHONGCO'})
+        err, msg = self.tool(at, 'autopptx_compare_list', {})
+        self.assertTrue(err)
+        # xuất CHỈ các điểm trong list
+        err, out = self.tool(at, 'autopptx_export_from_link', {
+            'link': 'https://drive.google.com/drive/folders/abc', 'title': 'Chỉ list', 'codes': ['LNK02']})
+        self.assertFalse(err, out)
+        t0 = time.time()
+        while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+            err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+        self.assertEqual(out['state'], 'done', out)
+        st, j = self.req('GET', f"/api/jobs/{out['job_id']}", at)
+        self.assertEqual(j['job']['photos'], 1)                 # chỉ 1 ảnh của LNK02 (bỏ LNK01, KHONGCO)
 
     def test_import_endpoint(self):
         from pptx import Presentation
