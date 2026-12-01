@@ -1006,6 +1006,7 @@ def resolve_design_assets(preset, uid):
     return preset
 
 
+_geo_net_lock = threading.Lock()
 BRAND_DEFAULT = {'name': '', 'colors': ['#1774D2', '#E8B83C', '#1B2430', '#FFFFFF'], 'fonts': [], 'logos': []}
 
 
@@ -1824,6 +1825,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(out)
             if p == '/me/agent-default':
                 return self.api_agent_default(con, u, q=q)
+            if p == '/geo/reverse' and m == 'GET':
+                return self.api_geo_reverse(q)
             if p == '/brand' and m == 'GET':
                 return self.send_json({'ok': True, 'brand': brand_kit(con)})
             if p == '/design/import' and m == 'POST':
@@ -2731,6 +2734,20 @@ class Handler(BaseHTTPRequestHandler):
                                'notes': notes,
                                'msg': 'Đã lưu mặc định chung cho cả công ty.' if company else
                                'Đã lưu mặc định cho AI.'})
+
+    # ── toạ độ GPS → địa chỉ (trang web xem trước dấu địa điểm; cùng cache với lúc xuất) ──
+    def api_geo_reverse(self, q):
+        try:
+            lat, lon = float(q.get('lat')), float(q.get('lon'))
+        except (TypeError, ValueError):
+            raise ApiError(400, 'Cần lat, lon.')
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ApiError(400, 'Toạ độ không hợp lệ.')
+        _pipeline()
+        from autopptx2 import effects as E
+        with _geo_net_lock:            # dịch vụ OSM: tối đa ~1 yêu cầu / giây cho cả máy chủ
+            name = E.place_name_from_coords(lat, lon, allow_net=True)
+        return self.send_json({'ok': True, 'address': name})
 
     # ── bộ nhận diện công ty (màu, font, logo dùng chung) ──
     def api_brand_put(self, con, u):

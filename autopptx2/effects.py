@@ -426,6 +426,12 @@ def place_name_from_gps(path, allow_net=True):
     g = gps_cached(path)
     if not g:
         return ""
+    return place_name_from_coords(g[0], g[1], allow_net=allow_net)
+
+
+def place_name_from_coords(lat, lon, allow_net=True):
+    """Tên đường/khu vực từ toạ độ (dùng chung cache với ảnh) — trang web xem trước gọi qua máy chủ."""
+    g = (float(lat), float(lon))
     key = _geo_key(g[0], g[1])
     with _geo_lock:
         if key in _geo_mem:

@@ -621,6 +621,60 @@ async function hasExifGps(file){
   } catch(e){}
   return null;
 }
+// Toạ độ GPS trong EXIF → [lat, lon] (null nếu ảnh không có GPS, vd ảnh gửi qua Zalo/Messenger).
+async function readExifGps(file){
+  if (!/\.jpe?g$/i.test(file.name)) return null;
+  try {
+    const buf = new DataView(await file.slice(0, 131072).arrayBuffer());
+    if (buf.getUint16(0) !== 0xFFD8) return null;
+    let off = 2;
+    while (off < buf.byteLength - 4){
+      const mk = buf.getUint16(off), len = buf.getUint16(off + 2);
+      if (mk === 0xFFE1 && buf.getUint32(off + 4) === 0x45786966){
+        const t = off + 10, le = buf.getUint16(t) === 0x4949, u16 = o => buf.getUint16(t + o, le), u32 = o => buf.getUint32(t + o, le);
+        const entry = (ifd, want) => { const n = u16(ifd); for (let i = 0; i < n; i++){ const e = ifd + 2 + i * 12; if (u16(e) === want) return e; } return null; };
+        const ge = entry(u32(4), 0x8825); if (!ge) return null;
+        const gps = u32(ge + 8);
+        const ref = tag => { const e = entry(gps, tag); return e ? String.fromCharCode(buf.getUint8(t + e + 8)) : ''; };
+        const deg = tag => { const e = entry(gps, tag); if (!e) return null; const p = u32(e + 8), r = k => { const d = u32(p + k * 8 + 4); return d ? u32(p + k * 8) / d : 0; }; return r(0) + r(1) / 60 + r(2) / 3600; };
+        let lat = deg(2), lon = deg(4);
+        if (lat == null || lon == null || (!lat && !lon)) return null;
+        if (ref(1).toUpperCase() === 'S') lat = -lat;
+        if (ref(3).toUpperCase() === 'W') lon = -lon;
+        return [lat, lon];
+      }
+      if (mk === 0xFFDA) break;
+      off += 2 + len;
+    }
+  } catch(e){}
+  return null;
+}
+// Dòng địa điểm xem trước: GPS trong ảnh → địa chỉ (máy chủ tra, cùng bộ nhớ đệm với lúc xuất).
+const GPSXY = new Map(), ADDR = new Map(), geoQ = []; let geoBusy = false;
+function locText(rel){
+  if (!rel || !S.opts.fx.stamp_location) return '';
+  if (!GPSXY.has(rel)){
+    GPSXY.set(rel, undefined); const f = S.files.get(rel);
+    if (f) readExifGps(f).then(g => { GPSXY.set(rel, g); if (curFiles().includes(rel)) renderSlide(); });
+    return '';
+  }
+  const g = GPSXY.get(rel);
+  if (g === undefined) return '';
+  if (g === null) return '!không có GPS — không in được địa điểm';
+  const key = g[0].toFixed(4) + ',' + g[1].toFixed(4);
+  if (!ADDR.has(key)){ ADDR.set(key, null); geoQ.push([key, g]); pumpGeo(); }
+  return ADDR.get(key) || '…đang tìm địa chỉ';
+}
+async function pumpGeo(){
+  if (geoBusy) return; geoBusy = true;
+  while (geoQ.length){
+    const [key, g] = geoQ.shift(); let a = '';
+    try { a = (await api(`/geo/reverse?lat=${g[0].toFixed(6)}&lon=${g[1].toFixed(6)}`)).address || ''; } catch(e){}
+    ADDR.set(key, a || `${Math.abs(g[0]).toFixed(5)}°${g[0] >= 0 ? 'N' : 'S'}, ${Math.abs(g[1]).toFixed(5)}°${g[1] >= 0 ? 'E' : 'W'}`);
+    renderSlide();
+  }
+  geoBusy = false;
+}
 function stampText(rel){
   const fx = S.opts.fx; if (!fx.use_timestamp) return '';
   const x = S.exif.get(rel); if (!x) return fx.use_exif ? 'không EXIF' : '';
@@ -680,8 +734,9 @@ function renderSlide(){
       const rel = files[i], url = rel ? S.thumbs.get(rel) : '', dm = rel ? S.dims.get(rel) : null;
       if (rel) wantThumb(rel);
       const portrait = dm && dm[1] > dm[0], fit = (a.fit_mode === 'fit' || portrait) ? 'contain' : 'cover';
-      const st = stampText(rel), fx = S.opts.fx, fh = Math.max(7, h * scale * (fx.font_scale || 3.5) / 100), pos = fx.position || 'bottom_right';
-      const stamp = rel && st ? `<span class="stamp" style="font-size:${fh}px;color:${st === 'không EXIF' ? '#fca5a5' : fx.text_color};${pos.includes('right') ? 'right' : 'left'}:${fh * .5}px;${pos.includes('bottom') ? 'bottom' : 'top'}:${fh * .5}px;${fx.add_background ? 'background:rgba(0,0,0,.75);padding:' + fh * .25 + 'px ' + fh * .35 + 'px' : 'text-shadow:0 0 2px #000'}">${esc(st)}</span>` : '';
+      const fx = S.opts.fx, fh = Math.max(7, h * scale * (fx.font_scale || 3.5) / 100), pos = fx.position || 'bottom_right';
+      const lines = [...String(locText(rel)).split('\n'), stampText(rel)].filter(Boolean);
+      const stamp = rel && lines.length ? `<span class="stamp" style="font-size:${fh}px;white-space:normal;max-width:${Math.max(20, w * scale - fh)}px;text-align:${pos.includes('right') ? 'right' : 'left'};${pos.includes('right') ? 'right' : 'left'}:${fh * .5}px;${pos.includes('bottom') ? 'bottom' : 'top'}:${fh * .5}px;${fx.add_background ? 'background:rgba(0,0,0,.75);padding:' + fh * .25 + 'px ' + fh * .35 + 'px' : 'text-shadow:0 0 2px #000'}">${lines.map(l => { const warn = l === 'không EXIF' || l[0] === '!', dim = l[0] === '…'; return `<span style="display:block;color:${warn ? '#fca5a5' : fx.text_color};${dim ? 'opacity:.7;font-style:italic' : ''}">${esc(warn && l[0] === '!' ? l.slice(1) : l)}</span>`; }).join('')}</span>` : '';
       return `<div class="cell" style="left:${px(x)};top:${px(y)};width:${px(w)};height:${px(h)};border-radius:${(a.radius || 0) / 100 * Math.min(w, h) * scale / 2}px;${fit === 'contain' ? 'background:transparent' : ''}">${url ? `<img src="${url}" alt="" style="object-fit:${fit}">` : (rel ? '' : `<span style="position:absolute;inset:0;display:grid;place-items:center;color:#5b6472;font-size:11px">Ảnh ${i + 1}</span>`)}${stamp}</div>`;
     }).join('');
     parts.image = `<div class="el ${vis.image ? '' : 'hid'}" data-el="image" style="${box('image')};${op(a)}">${inner}</div>`;
