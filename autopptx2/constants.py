@@ -84,9 +84,9 @@ STAMP_LOGOS = (
 )
 
 # Máy chủ kho tài nguyên của công ty (server/autopptx_server.py trên VPS 360).
-# Tạm chạy dưới talent.goldenasia.vn/pptx; khi có tên miền riêng chỉ cần đổi dòng này.
+# Tên miền riêng tos.goldenasia.vn (talent.goldenasia.vn/pptx cũ chuyển hướng 308 sang đây).
 # Đặt biến môi trường AUTOPPTX_SERVER để trỏ máy chủ khác (vd http://127.0.0.1:8780 khi thử).
-SERVER_URL = os.environ.get('AUTOPPTX_SERVER') or "https://talent.goldenasia.vn/pptx"
+SERVER_URL = os.environ.get('AUTOPPTX_SERVER') or "https://tos.goldenasia.vn/pptx"
 
 GA_BLUE_DEEP = "#0e56c8"
 GA_BLUE_GLOW = "#4aa3f5"

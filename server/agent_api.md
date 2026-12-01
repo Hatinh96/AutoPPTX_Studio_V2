@@ -4,7 +4,7 @@ AutoPPTX xuất **báo cáo hình ảnh PPTX** cho Sales & BD của Golden Asia:
 slide gồm ảnh hiện trường, avatar điểm, bảng thông tin (địa chỉ, quận, số lượng màn/GP, traffic)
 lấy từ FILE TỔNG, đóng dấu ngày giờ / địa điểm GPS.
 
-- Máy chủ: `https://talent.goldenasia.vn/pptx` — mọi API dưới `/pptx/api/…`
+- Máy chủ: `https://tos.goldenasia.vn/pptx` — mọi API dưới `/pptx/api/…`
 - OpenAPI: `GET /pptx/api/openapi.json`
 - Xác thực: header `Authorization: Bearer apk_…`
   (người dùng tạo khoá trên web: menu tài khoản → **Khoá API cho AI agent**).
@@ -113,7 +113,7 @@ lỗi → `{"ok": false, "error": "…"}` và mã thoát 1. Tuỳ chọn khác: 
 ## MCP
 
 **MCP từ xa (Gemini, Claude web / Claude.ai, ChatGPT…):** thêm máy chủ MCP / Connector URL
-`https://talent.goldenasia.vn/pptx/mcp` — ứng dụng tự mở trang đăng nhập AutoPPTX (OAuth 2.1 + PKCE,
+`https://tos.goldenasia.vn/pptx/mcp` — ứng dụng tự mở trang đăng nhập AutoPPTX (OAuth 2.1 + PKCE,
 đăng ký client tự động). Công cụ: `autopptx_check_link`, `autopptx_export_from_link` (ảnh từ link Drive /
 OneDrive), `autopptx_job_status` (trả `download_url` tải không cần đăng nhập, hết hạn sau 24 giờ),
 `autopptx_check_file_names`, `autopptx_list_presets`, `autopptx_list_filters`, `autopptx_design` (thiết kế

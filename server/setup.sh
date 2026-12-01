@@ -78,7 +78,15 @@ systemctl is-active --quiet autopptx-store || { journalctl -u autopptx-store -n 
 curl -fsS http://127.0.0.1:8780/api/health >/dev/null
 
 echo "== 5/6 nginx"
-install -m 644 "$SRC/nginx-autopptx.conf" /etc/nginx/snippets/talent-autopptx.conf
+# AutoPPTX chạy ở tos.goldenasia.vn; talent.goldenasia.vn/pptx chỉ chuyển hướng sang đó.
+# Chứng chỉ tos cấp một lần (đã làm 01/12/2026):
+#   certbot certonly --nginx -d tos.goldenasia.vn --deploy-hook "systemctl reload nginx"
+TOS=/etc/letsencrypt/live/tos.goldenasia.vn/fullchain.pem
+[ -f "$TOS" ] || { echo "!! Chưa có chứng chỉ tos.goldenasia.vn — cấp bằng certbot rồi chạy lại."; exit 4; }
+install -m 644 "$SRC/nginx-autopptx.conf" /etc/nginx/snippets/autopptx-app.conf
+install -m 644 "$SRC/nginx-talent-redirect.conf" /etc/nginx/snippets/talent-autopptx.conf
+install -m 644 "$SRC/nginx-tos.conf" /etc/nginx/sites-available/autopptx-tos
+ln -sf /etc/nginx/sites-available/autopptx-tos /etc/nginx/sites-enabled/autopptx-tos
 cat > /etc/nginx/conf.d/autopptx-zones.conf <<'EOF'
 # AutoPPTX: chậm việc dò mật khẩu (cả văn phòng chung 1 IP nên để rộng tay).
 limit_req_zone $binary_remote_addr zone=pptxlogin:1m rate=30r/m;
@@ -102,16 +110,20 @@ systemctl reload nginx
 sleep 2   # reload chạy nền: chờ worker mới nhận cấu hình trước khi kiểm
 
 echo "== 6/6 kiểm tra qua HTTPS"
-code=$(curl -s -o /dev/null -w '%{http_code}' https://talent.goldenasia.vn/pptx/api/health)
+code=$(curl -s -o /dev/null -w '%{http_code}' https://tos.goldenasia.vn/pptx/api/health)
 echo "health: $code"
-code=$(curl -s -o /dev/null -w '%{http_code}' https://talent.goldenasia.vn/pptx/)
+code=$(curl -s -o /dev/null -w '%{http_code}' https://tos.goldenasia.vn/pptx/)
 echo "trang xuất báo cáo: $code"
-code=$(curl -s -o /dev/null -w '%{http_code}' https://talent.goldenasia.vn/pptx/admin/)
+code=$(curl -s -o /dev/null -w '%{http_code}' https://tos.goldenasia.vn/pptx/admin/)
 echo "trang quản trị: $code"
+iss=$(curl -s https://tos.goldenasia.vn/.well-known/oauth-authorization-server/pptx | python3 -c 'import json,sys; print(json.load(sys.stdin).get("issuer"))' || true)
+echo "OAuth issuer: $iss"
+code=$(curl -s -o /dev/null -w '%{http_code} -> %{redirect_url}' https://talent.goldenasia.vn/pptx/admin/)
+echo "talent/pptx (phải 308 sang tos): $code"
 code=$(curl -s -o /dev/null -w '%{http_code}' https://talent.goldenasia.vn/)
 echo "talent home: $code"
-code=$(curl -s -o /dev/null -w '%{http_code}' https://talent.goldenasia.vn/pptx-store/excel/shared.xlsx)
+code=$(curl -s -o /dev/null -w '%{http_code}' https://tos.goldenasia.vn/pptx-store/excel/shared.xlsx)
 echo "store trực tiếp (phải 404): $code"
-code=$(curl -s -o /dev/null -w '%{http_code}' https://talent.goldenasia.vn/pptx-jobs/x)
+code=$(curl -s -o /dev/null -w '%{http_code}' https://tos.goldenasia.vn/pptx-jobs/x)
 echo "jobs trực tiếp (phải 404): $code"
 echo "XONG"

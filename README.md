@@ -16,7 +16,7 @@ Yêu cầu Python 3.10+. Không cần pandas — Excel đọc trực tiếp bằ
 ## Quy trình sử dụng
 
 1. **Đăng nhập** tài khoản công ty trên máy chủ kho Golden Asia
-   (`https://talent.goldenasia.vn/pptx/`, quản trị cấp tài khoản). Tick «Giữ đăng nhập»
+   (`https://tos.goldenasia.vn/`, quản trị cấp tài khoản). Tick «Giữ đăng nhập»
    thì lần sau app tự vào — máy chỉ nhớ *phiên*, không nhớ mật khẩu.
 2. Tab **Nguồn**: tải FILE TỔNG + Avatar từ máy chủ, thêm **nhiều thư mục ảnh**
    (chọn thư mục cha → tick nhiều thư mục con, hoặc kéo-thả nhiều folder).

@@ -12,6 +12,7 @@ scp -q -i "$KEY" -o BatchMode=yes \
   server/autopptx_server.py server/linkfetch.py server/render_job.py server/admin.html server/report.html server/editor.html \
   server/agent_api.md \
   server/setup.sh server/requirements.txt server/autopptx-store.service server/nginx-autopptx.conf \
+  server/nginx-tos.conf server/nginx-talent-redirect.conf \
   "$HOST:/tmp/autopptx-server/"
 "${SSH[@]}" 'mkdir -p /tmp/autopptx-server/static'
 scp -q -i "$KEY" -o BatchMode=yes server/static/* "$HOST:/tmp/autopptx-server/static/"

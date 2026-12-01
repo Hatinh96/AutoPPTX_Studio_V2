@@ -18,6 +18,7 @@ Biến môi trường:
     AP_URL_PREFIX    tiền tố đường dẫn phía nginx (vd /pptx) — máy chủ tự bỏ đi
     AP_COOKIE_PATH   Path cookie phiên cho trang quản trị (mặc định /)
     AP_COOKIE_SECURE 1 = cookie Secure (bật khi chạy sau HTTPS)
+    AP_PUBLIC_URL    địa chỉ công khai (OAuth, link tải); nhiều tên miền thì cách nhau bởi dấu cách
     AP_AVATAR_MAX_PX cạnh dài tối đa của avatar khi lưu (1600; 0 = giữ nguyên)
     AP_MAX_UPLOAD_MB giới hạn 1 file tải lên (64)
 
@@ -79,8 +80,10 @@ JOB_KEEP_HOURS = float(os.environ.get('AP_JOB_KEEP_HOURS', '24'))
 DISK_RESERVE_GB = float(os.environ.get('AP_DISK_RESERVE_GB', '5'))
 RENDER_PY = os.environ.get('AP_RENDER_PYTHON') or sys.executable
 URL_PREFIX = os.environ.get('AP_URL_PREFIX', '').strip().rstrip('/')
-# Địa chỉ công khai (vd https://talent.goldenasia.vn/pptx) — cho OAuth / link tải; trống = đoán từ Host.
-PUBLIC_URL = os.environ.get('AP_PUBLIC_URL', '').strip().rstrip('/')
+# Địa chỉ công khai — cho OAuth / link tải; trống = đoán từ Host. Nhiều tên miền thì cách nhau bởi
+# dấu cách (vd «https://tos.goldenasia.vn/pptx https://pptx.example.vn/pptx»): chọn địa chỉ
+# trùng Host của yêu cầu, không trùng thì lấy địa chỉ đầu.
+PUBLIC_URLS = [u.rstrip('/') for u in os.environ.get('AP_PUBLIC_URL', '').split() if u.strip('/')]
 COOKIE_PATH = os.environ.get('AP_COOKIE_PATH', '/') or '/'
 COOKIE_SECURE = os.environ.get('AP_COOKIE_SECURE', '') == '1'
 AVATAR_MAX_PX = int(os.environ.get('AP_AVATAR_MAX_PX', '1600') or 0)
@@ -3343,9 +3346,13 @@ class Handler(BaseHTTPRequestHandler):
                               if ACCEL_JOBS else '', ctype, name)
 
     def public_base(self):
-        if PUBLIC_URL:
-            return PUBLIC_URL
         host = (self.headers.get('Host') or f'127.0.0.1:{PORT}').strip()
+        if PUBLIC_URLS:
+            h = host.lower().rstrip('.')
+            for u in PUBLIC_URLS:
+                if urllib.parse.urlsplit(u).netloc.lower() == h:
+                    return u
+            return PUBLIC_URLS[0]
         scheme = 'http' if host.split(':')[0] in ('127.0.0.1', 'localhost') else 'https'
         return f'{scheme}://{host}{URL_PREFIX}'
 

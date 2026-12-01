@@ -6,7 +6,7 @@ người dùng trên VPS của công ty.
 | | |
 |---|---|
 | VPS | GAM-DC-S04-WEB · `103.153.74.177` (VPS 360, chung với talent.goldenasia.vn) |
-| Địa chỉ | `https://talent.goldenasia.vn/pptx/` (trang quản trị) · API `…/pptx/api/…` |
+| Địa chỉ | `https://tos.goldenasia.vn/` (chuyển sang `/pptx/`) · API `…/pptx/api/…` · `talent.goldenasia.vn/pptx/` cũ chuyển hướng sang đây |
 | Dịch vụ | `autopptx-store` (systemd) chạy `127.0.0.1:8780`, nginx chuyển `/pptx/` vào |
 | Mã | `/opt/autopptx-server/` |
 | Dữ liệu | `/var/lib/autopptx/` — `autopptx.db` (tài khoản, phiên, danh mục file) + `store/{avatars,backgrounds,excel}` |
@@ -81,17 +81,28 @@ AUTOPPTX_SERVER=http://127.0.0.1:8780 python AutoPPTX_Studio_V2.py
 Kiểm tra tự động: `python -m unittest tests.test_store_server` (chạy máy chủ thật trên cổng tạm
 và dùng `CloudClient` của app nối vào).
 
-## Đổi sang tên miền riêng
+## Tên miền `tos.goldenasia.vn` (từ 01/12/2026)
 
-1. Trỏ DNS (vd `pptx.goldenasia.vn`) về `103.153.74.177`.
-2. Thêm server{} nginx cho tên miền đó (copy các `location` trong `nginx-autopptx.conf`),
-   chạy `certbot --nginx -d pptx.goldenasia.vn`.
-3. Đổi `SERVER_URL` trong `autopptx2/constants.py`, build lại app. Bản cũ vẫn chạy qua
-   `talent.goldenasia.vn/pptx` cho tới khi gỡ.
+- DNS `tos.goldenasia.vn` → `103.153.74.177`. Cấu hình nginx: `nginx-tos.conf`, cài thành
+  `/etc/nginx/sites-available/autopptx-tos` (+ symlink `sites-enabled`). Khối 443 `include`
+  snippet `/etc/nginx/snippets/autopptx-app.conf` (= `nginx-autopptx.conf`, mọi đường `/pptx/…`);
+  `/` chuyển sang `/pptx/`, đường khác 404.
+- `talent.goldenasia.vn/pptx…` (và tài liệu OAuth `/.well-known/…/pptx`) chỉ còn chuyển hướng
+  308 sang tos, giữ nguyên đường dẫn: `nginx-talent-redirect.conf`, cài thành
+  `/etc/nginx/snippets/talent-autopptx.conf`. Trang 360 VIEW trên talent không đổi.
+  Người dùng phải đăng nhập lại trên tos (cookie theo tên miền); kết nối AI/MCP và khoá API
+  phải dùng địa chỉ tos (nhiều client bỏ header `Authorization` khi bị chuyển sang tên miền khác).
+- Chứng chỉ Let's Encrypt riêng (`certbot certificates` → `tos.goldenasia.vn`), tự gia hạn bằng
+  `certbot.timer`, reload nginx sau khi gia hạn. Cấp lần đầu (đã làm):
+  `certbot certonly --nginx -d tos.goldenasia.vn --deploy-hook "systemctl reload nginx"`.
+  `setup.sh` dừng nếu chưa có chứng chỉ này.
+- `AP_PUBLIC_URL=https://tos.goldenasia.vn/pptx` (OAuth/MCP, link tải). Biến này nhận nhiều địa
+  chỉ cách nhau dấu cách nếu sau này cần chạy song song nhiều tên miền: máy chủ chọn địa chỉ
+  trùng Host.
 
 ## Lưu ý
 
 - `include /etc/nginx/snippets/talent-*.conf;` đã thêm vào `/etc/nginx/sites-available/ga360`
   và vào mẫu `E:\GOLDEN AI\360 VIEW\deploy\nginx-ga360.conf`, để deploy lại trang talent không
-  làm mất đường `/pptx/`.
+  làm mất chuyển hướng `/pptx/` sang tos.
 - Dịch vụ bị giới hạn 1,5 CPU / 1,5 GB RAM để không ảnh hưởng trang talent.

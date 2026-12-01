@@ -25,4 +25,4 @@ printf '{\"version\": \"%s\"}\n' '$VER' > \$D/downloads.json
 chown autopptx:www-data \$D/downloads.json; chmod 0640 \$D/downloads.json
 rm -rf /tmp/autopptx-dl
 ls -la \$D"
-curl -fsS https://talent.goldenasia.vn/pptx/api/downloads | head -c 600; echo
+curl -fsS https://tos.goldenasia.vn/pptx/api/downloads | head -c 600; echo

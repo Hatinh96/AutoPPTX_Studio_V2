@@ -2,7 +2,7 @@
 
 ## 0. Nhanh nhất: MCP từ xa — Gemini, Claude web, ChatGPT… (không cài gì, không cần khoá)
 
-Thêm máy chủ MCP / Connector với URL **`https://talent.goldenasia.vn/pptx/mcp`**:
+Thêm máy chủ MCP / Connector với URL **`https://tos.goldenasia.vn/pptx/mcp`**:
 
 - **Gemini**: Cài đặt → Ứng dụng đã kết nối → Thêm máy chủ MCP → dán URL → Tiếp theo → trang AutoPPTX
   hiện ra: nhập email + mật khẩu → **Cho phép**.
@@ -43,7 +43,7 @@ sao chép khoá `apk_…` (chỉ hiện một lần). Khoá xuất báo cáo b�
 
 **Claude Code**: `claude mcp add autopptx -e AUTOPPTX_API_KEY=apk_… -- python "<đường dẫn>/autopptx_mcp.py"`
 
-`AUTOPPTX_URL` (tuỳ chọn) mặc định `https://talent.goldenasia.vn/pptx`.
+`AUTOPPTX_URL` (tuỳ chọn) mặc định `https://tos.goldenasia.vn/pptx`.
 
 ## 3. Công cụ
 
@@ -79,5 +79,5 @@ Câu dán cho agent (vd Muse):
 > `export <thư mục> --title "<tên>" --preset builtin:SALESKIT --stamp --location` và gửi tôi file PPTX
 > trong `saved_files`. Không đưa khoá vào tin nhắn hay file.
 
-Agent chỉ gọi HTTP: đọc `https://talent.goldenasia.vn/pptx/api/agent` (hướng dẫn) và
+Agent chỉ gọi HTTP: đọc `https://tos.goldenasia.vn/pptx/api/agent` (hướng dẫn) và
 `/pptx/api/openapi.json`, gọi API với `Authorization: Bearer apk_…`.

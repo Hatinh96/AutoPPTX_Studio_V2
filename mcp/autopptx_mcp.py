@@ -12,7 +12,7 @@ Chỉ dùng thư viện chuẩn Python 3.8+.
 
 Biến môi trường:
     AUTOPPTX_API_KEY   khoá apk_… (web AutoPPTX → menu tài khoản → Khoá API cho AI agent)
-    AUTOPPTX_URL       mặc định https://talent.goldenasia.vn/pptx
+    AUTOPPTX_URL       mặc định https://tos.goldenasia.vn/pptx
 
 Cấu hình Claude Desktop / Claude Code (.mcp.json):
     {"mcpServers": {"autopptx": {"command": "python",
@@ -31,7 +31,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 VERSION = '1.0.0'
-BASE = os.environ.get('AUTOPPTX_URL', 'https://talent.goldenasia.vn/pptx').rstrip('/')
+BASE = os.environ.get('AUTOPPTX_URL', 'https://tos.goldenasia.vn/pptx').rstrip('/')
 KEY = os.environ.get('AUTOPPTX_API_KEY', '').strip()
 IMG_EXTS = ('.jpg', '.jpeg', '.png', '.webp')
 DONE_STATES = ('done', 'failed', 'cancelled')
