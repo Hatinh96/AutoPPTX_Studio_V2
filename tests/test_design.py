@@ -541,6 +541,40 @@ class DesignServerTest(T.RemoteMcpTest):
         cross, same = self.S.find_duplicates({k: v for k, v in h.items() if 'LNK01' in k}, code, dt2)
         self.assertEqual((same[0]['kind'], same[0]['count']), ('same_photo', 2))
 
+    def test_same_code_other_day_not_flagged(self):
+        """Ảnh nghiệm thu chụp lại mỗi tuần (cùng mã RP, khác ngày) không phải ảnh trùng; chỉ báo khi khác mã RP."""
+        import random
+        from PIL import Image
+
+        def noise(seed, size=(400, 300)):
+            rnd = random.Random(seed)
+            im = Image.new('RGB', (40, 30))
+            im.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256)) for _ in range(1200)])
+            return im.resize(size, Image.Resampling.BICUBIC)
+
+        scene, other = noise(11), noise(12)
+        hs = lambda im: self.S.dhash(im)
+        F = 'W48/Plan A/'
+        h = {F + 'KFC01 (1).jpg': hs(scene), F + 'KFC01 (2).jpg': hs(scene.resize((300, 225))),
+             F + 'KFC01 (3).jpg': hs(other), F + 'KFC01 (4).jpg': hs(scene)}
+        code = {r: 'KFC01' for r in h}
+        dt = {F + 'KFC01 (1).jpg': '2026:11:28 09:00:00', F + 'KFC01 (2).jpg': '2026:11:25 08:30:00',   # cách 3 ngày
+              F + 'KFC01 (3).jpg': '2026:11:20 09:00:00',                                             # khác cảnh
+              F + 'KFC01 (4).jpg': '2026:11:28 09:00:20'}                                             # cách 20 giây
+        # cùng mã RP: tuần nào cũng chụp lại màn hình để nghiệm thu → cách vài giây hay vài ngày đều KHÔNG báo
+        cross, same = self.S.find_duplicates(h, code, dt)
+        self.assertEqual((cross, same), ([], []))
+        h2 = {'W47/KFC01 (1).jpg': hs(scene), 'W48/KFC01 (1).jpg': hs(scene)}
+        cross, same = self.S.find_duplicates(h2, {r: 'KFC01' for r in h2},
+                                             {'W47/KFC01 (1).jpg': '2026:11:21 09:00:00',
+                                              'W48/KFC01 (1).jpg': '2026:11:28 09:00:00'})
+        self.assertEqual((cross, same), ([], []))
+        # cùng khung cảnh mà mang 2 mã RP khác nhau → báo, kể cả cách nhau vài ngày
+        code2 = dict(code, **{F + 'KFC01 (2).jpg': 'KFC02'})
+        cross, same = self.S.find_duplicates({k: h[k] for k in (F + 'KFC01 (1).jpg', F + 'KFC01 (2).jpg')}, code2, dt)
+        self.assertEqual(([(g['codes'], g['kind'], g['seconds_apart']) for g in cross], same),
+                         ([(['KFC01', 'KFC02'], 'same_scene', 261000)], []))
+
     def test_import_endpoint(self):
         from pptx import Presentation
         from pptx.util import Inches
