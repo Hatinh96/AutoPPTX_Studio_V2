@@ -1844,7 +1844,8 @@ REMOTE_MCP_INSTRUCTIONS = (
     'autopptx_request_feature. Mỗi người dùng có mặc định riêng (mẫu, nền, tuỳ chọn, ghi chú): đọc bằng '
     'autopptx_get_default khi bắt đầu; người dùng nói «từ nay / mặc định…» thì autopptx_save_default. '
     'Muốn thêm chữ / logo / khung / đổi vị trí, màu trên slide (như Canva) thì dùng autopptx_design. '
-    'Người dùng gửi LIST BÁN HÀNG (Excel) để so với tool / FILE TỔNG / ảnh: autopptx_compare_list. '
+    'Người dùng gửi LIST BÁN HÀNG (Excel) để so với tool / FILE TỔNG / ảnh: autopptx_compare_list; điểm bị báo thiếu '
+    'mà đã có ảnh thì xem ảnh bằng autopptx_view_photos (theo next.calls) đếm số tivi thật — 1 ảnh có thể chụp 2 màn. '
     'Nhiều link (vd mỗi khu vực một link): truyền links=[…] để gộp. Link có nhiều plan / thư mục con: '
     'autopptx_check_link trả folders — hỏi xuất chung, mỗi plan một file (split_by_folder) hay chỉ vài plan (folders). '
     'XÁC NHẬN MỘT LẦN: trước lần xuất ĐẦU TIÊN trong cuộc trò chuyện, gọi autopptx_get_default + '
@@ -1887,7 +1888,9 @@ REMOTE_TOOLS = [
      'SO SÁNH LIST BÁN HÀNG (list điểm đã bán / cần nghiệm thu) với FILE TỔNG và ảnh trong link: theo từng kênh — '
      'điểm đủ ảnh, điểm THIẾU ẢNH (cần bao nhiêu theo số màn, đang có bao nhiêu), mã KHÔNG CÓ TRONG FILE TỔNG, '
      'điểm tạm off, và mã CÓ ẢNH NHƯNG KHÔNG NẰM TRONG LIST. Người dùng gửi file Excel: tự đọc cột Code_RP / mã '
-     'điểm trong file rồi truyền codes; hoặc file nằm trên Drive / OneDrive thì truyền list_link. Không xuất gì.',
+     'điểm trong file rồi truyền codes; hoặc file nằm trên Drive / OneDrive thì truyền list_link. Không xuất gì. '
+     '«Thiếu ảnh» ở đây đếm theo SỐ TẤM ẢNH — 1 ảnh có thể chụp 2 tivi: có link ảnh thì gọi tiếp autopptx_view_photos '
+     'với codes = verify_codes để nhìn ảnh, đếm số màn thật rồi mới kết luận thiếu.',
      _O(codes={'type': 'array', 'items': {'type': 'string'},
                'description': 'Mã điểm (Code_RP) trong list bán hàng, đọc từ file người dùng gửi'},
         list_link=_T('Link file Excel list bán hàng trên Google Drive / OneDrive / Google Sheets (thay cho codes)'),
@@ -3474,32 +3477,64 @@ class Handler(BaseHTTPRequestHandler):
         """
         d = self.read_json_big()
         P = _pipeline()
-        from autopptx2.datasource import ExcelSource, compare_list_with_master, build_merged_groups, match_row
+        from autopptx2.datasource import (ExcelSource, compare_list_with_master, build_merged_groups, match_row,
+                                          filter_groups_by_geo)
         row_x = self.excel_for(con, u['id'])
         if not row_x:
             raise ApiError(400, 'Chưa có FILE TỔNG trên máy chủ cho tài khoản này — báo quản trị.')
         src = sources_cached(con, row_x)
+        ex = src.excel
+        master = ex.by_code(None)
+        merged = build_merged_groups(master)
         list_name = ''
-        if d.get('list_link'):
-            LF = _linkfetch()
-            try:
-                list_name, data = LF.fetch_document(d['list_link'])
-            except LF.LinkError as e:
-                raise ApiError(400, str(e))
+
+        def read_list(data, name):
             import tempfile
-            fd, tmp = tempfile.mkstemp(suffix='.xlsx')
+            ext = os.path.splitext(str(name or ''))[1].lower()
+            fd, tmp = tempfile.mkstemp(suffix=ext if ext in ('.xlsx', '.xlsm', '.xls', '.csv') else '.xlsx')
             try:
                 with os.fdopen(fd, 'wb') as f:
                     f.write(data)
                 ls = ExcelSource()
                 if not ls.load_compare_list(tmp):
                     raise ApiError(400, f'Không đọc được list: {ls.error or "không thấy cột Code_RP"}.')
-                list_rows = list(ls.rows) + list(getattr(ls, 'off_rows', None) or [])
+                return list(ls.rows) + list(getattr(ls, 'off_rows', None) or [])
             finally:
                 try:
                     os.remove(tmp)
                 except OSError:
                     pass
+
+        if d.get('list_link'):
+            LF = _linkfetch()
+            try:
+                list_name, data = LF.fetch_document(d['list_link'])
+            except LF.LinkError as e:
+                raise ApiError(400, str(e))
+            list_rows = read_list(data, list_name)
+        elif d.get('list_b64'):                       # trang web: file Excel list tải lên từ máy
+            try:
+                data = base64.b64decode(str(d['list_b64']), validate=False)
+            except (ValueError, TypeError):
+                raise ApiError(400, 'File list không hợp lệ.')
+            list_name = os.path.basename(str(d.get('list_name') or 'list.xlsx'))[:120]
+            list_rows = read_list(data, list_name)
+        elif d.get('use_file_tong'):                  # không có list riêng: mọi điểm trong FILE TỔNG theo bộ lọc
+            P_ = _pipeline()
+            rows_by = {}
+            for r in ex.rows or []:
+                c = str(r.get('Code_RP') or '').strip().upper()
+                if c:
+                    rows_by.setdefault(c, [r])
+            keep = filter_groups_by_geo(rows_by, master, merged, city=d.get('city') or P_.ALL_CITIES,
+                                        district=d.get('district') or P_.ALL_DISTRICTS,
+                                        channel=d.get('channel') or P_.ALL_CHANNELS, all_cities=P_.ALL_CITIES,
+                                        all_districts=P_.ALL_DISTRICTS, all_channels=P_.ALL_CHANNELS)
+            list_rows = [rs[0] for rs in keep.values()]
+            list_name = 'FILE TỔNG' + ''.join(f' · {v}' for v in (d.get('channel'), d.get('city'), d.get('district'))
+                                              if v and v not in (P_.ALL_CHANNELS, P_.ALL_CITIES, P_.ALL_DISTRICTS))
+            if not list_rows:
+                raise ApiError(400, 'FILE TỔNG không có điểm nào theo bộ lọc đang chọn.')
         else:
             raw = d.get('codes') or []
             if isinstance(raw, str):
@@ -3523,14 +3558,27 @@ class Handler(BaseHTTPRequestHandler):
                                        'msg': 'Đang tải / giải nén ảnh trong link — gọi lại sau khoảng 10 giây.'})
             groups = P.group_names([e['rel'] for e in filter_folders(st['entries'], d.get('folders'))])
             photos_state = 'checked'
-        ex = src.excel
-        master = ex.by_code(None)
-        merged = build_merged_groups(master)
+        elif isinstance(d.get('files'), list):          # trang web: tên ảnh trên máy người dùng (chưa tải lên)
+            groups = P.group_names([str(f) for f in d['files'] if isinstance(f, str)][:20000])
+            photos_state = 'checked'
         off = {}
         for r in getattr(ex, 'off_rows', None) or []:
             off.setdefault(str(r.get('Code_RP') or '').strip().upper(), r)
-        rep_ = compare_list_with_master(list_rows, master, groups, merged, check_images=bool(links),
+        rep_ = compare_list_with_master(list_rows, master, groups, merged, check_images=photos_state == 'checked',
                                         off_by_code=off)
+        # mã nhóm ảnh của từng điểm — để AI mở ảnh đếm màn (1 ảnh có thể chụp 2 tivi), web hiện ảnh thu nhỏ
+        photo_codes_of = {}
+        for code in groups:
+            _r, mc, _k = match_row(code, master, merged)
+            for k in dict.fromkeys(x for x in (code.upper(), str(mc or '').upper()) if x):
+                photo_codes_of.setdefault(k, []).append(code)
+        for r in rep_['rows']:
+            if r['status'] == 'missing' and r.get('photos'):
+                pc = photo_codes_of.get(r['code'].upper()) or photo_codes_of.get(str(r.get('matched_code') or '').upper())
+                if pc:
+                    r['photo_codes'] = list(dict.fromkeys(pc))
+                    if isinstance(d.get('files'), list):     # web: tên ảnh để hiện ảnh thu nhỏ (ảnh vẫn ở máy)
+                        r['photo_files'] = [f for c in r['photo_codes'] for f in groups.get(c) or []][:8]
         in_list = set()
         for r in rep_['rows']:
             in_list.add(r['code'].upper())
@@ -3544,9 +3592,11 @@ class Handler(BaseHTTPRequestHandler):
                               'in_file_tong': kind != 'none', 'name': str((_r or {}).get('Name') or '')[:80]})
         lim = 300
         pick = lambda st_: [{k: r[k] for k in ('code', 'matched_code', 'name', 'district', 'channel', 'required',
-                                                 'photos', 'missing') if r.get(k) not in (None, '')}
+                                                 'photos', 'missing', 'photo_codes', 'photo_files')
+                              if r.get(k) not in (None, '')}
                             for r in rep_['rows'] if r['status'] == st_]
         miss, nim, offl, okl = pick('missing'), pick('not_in_master'), pick('off'), pick('ok')
+        verify = list(dict.fromkeys(c for r in miss for c in r.get('photo_codes') or []))
         out = {'ok': True, 'state': 'ready', 'list_name': list_name, 'file_tong': row_x['file_name'],
                'photos_checked': photos_state == 'checked',
                'summary': {k: rep_[k] for k in ('n_list', 'n_master_matches', 'n_not_in_master', 'n_off',
@@ -3556,6 +3606,7 @@ class Handler(BaseHTTPRequestHandler):
                'channels': rep_['channels'],
                'missing_photos': miss[:lim], 'not_in_file_tong': nim[:lim], 'off': offl[:lim],
                'extra_photo_codes': extra[:lim], 'ok_codes': [r['code'] for r in okl][:2000],
+               'verify_codes': verify[:200], 'verify_sites': sum(1 for r in miss if r.get('photo_codes')),
                'truncated': any(len(x) > lim for x in (miss, nim, offl, extra))}
         with _write_lock:
             audit(con, u['id'], 'compare-list', f'{rep_["n_list"]} mã · {rep_["n_missing_sites"]} thiếu ảnh · '
@@ -3705,7 +3756,7 @@ class Handler(BaseHTTPRequestHandler):
         d = self.read_json()
         LF = _linkfetch()
         P = _pipeline()
-        from autopptx2.datasource import screen_qty, _quantity_text
+        from autopptx2.datasource import screen_qty, _quantity_text, expected_photo_count
         st = links_state(req_links(d), float(d.get('wait', 600) or 0))
         if st['state'] == 'error':
             raise ApiError(400, st['error'])
@@ -3746,6 +3797,7 @@ class Handler(BaseHTTPRequestHandler):
                     imgs.append({'rel': rel, 'error': type(e).__name__})
             out.append({'code': code, 'name': str((row or {}).get('Name') or ''),
                         'screens': screen_qty(row) if row else None,
+                        'required': expected_photo_count(row) if row else None,
                         'screens_text': _quantity_text(row, len(files)) if row else '',
                         'photos_total': len(files), 'images': imgs})
         return self.send_json({'ok': True, 'groups': out, 'codes_total': len(groups),
@@ -4282,6 +4334,29 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         d['how'] = ('Báo người dùng theo từng kênh (channels): số điểm, đủ ảnh, thiếu ảnh, ngoài FILE TỔNG, off. Liệt kê '
                     'mã thiếu ảnh (cần / có), mã không có trong FILE TỔNG (có thể sai mã), mã có ảnh mà không thuộc '
                     'list (chụp thừa / sai điểm). Rồi hỏi có muốn xuất báo cáo không.')
+        if d.get('verify_codes') and (body.get('link') or body.get('links')):
+            # chia mã thành từng lượt ≤ 24 ảnh (giới hạn mỗi lần autopptx_view_photos)
+            batches, cur, n = [], [], 0
+            for r in d.get('missing_photos') or []:
+                k = min(int(r.get('photos') or 0), 8)
+                pcs = [c for c in r.get('photo_codes') or [] if not any(c in b for b in batches) and c not in cur]
+                if not pcs:
+                    continue
+                if cur and n + k * len(pcs) > 24:
+                    batches.append(cur)
+                    cur, n = [], 0
+                cur += pcs
+                n += k * len(pcs)
+            if cur:
+                batches.append(cur)
+            base = {k: body[k] for k in ('link', 'links', 'folders') if body.get(k)}
+            d['how'] = ('«Thiếu ảnh» đang đếm theo SỐ TẤM ẢNH, nhưng 1 ảnh có thể chụp 2–3 tivi cùng lúc. TRƯỚC KHI báo, '
+                        f'với {d.get("verify_sites")} điểm có ảnh mà chưa đủ số tấm: gọi autopptx_view_photos lần lượt '
+                        f'theo {len(batches)} lượt trong next.calls — đếm số màn KHÁC NHAU thấy rõ trong các ảnh của mỗi '
+                        'điểm: ≥ cần → đủ («1 ảnh chụp 2 màn»); vẫn thiếu → thiếu bao nhiêu màn; ảnh mờ / màn tắt → ghi '
+                        'rõ. Điểm 0 ảnh thì chắc chắn thiếu, không cần xem. Báo kết quả SAU KHI đã đếm. ' + d['how'])
+            d['next'] = {'tool': 'autopptx_view_photos',
+                         'calls': [{**base, 'codes': b, 'max_per_code': 8, 'max_images': 24} for b in batches[:20]]}
         return d
 
     def mt_check_names(self, a):
@@ -4429,17 +4504,19 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         if d.get('state') == 'preparing':
             return {'state': 'preparing', 'msg': d.get('msg'),
                     'next': 'Gọi lại autopptx_view_photos với cùng link sau khoảng 10 giây.'}
-        summary = [{k: g.get(k) for k in ('code', 'name', 'screens', 'screens_text', 'photos_total')}
+        summary = [{k: g.get(k) for k in ('code', 'name', 'screens', 'required', 'screens_text', 'photos_total')}
                    for g in d.get('groups') or []]
         content = [{'type': 'text', 'text': json.dumps({
             'groups': summary, 'codes_total': d.get('codes_total'), 'codes_not_shown': d.get('codes_not_shown'),
             'how': 'Đếm số tivi / màn hình (LCD, DP, standee điện tử…) THẤY RÕ trong từng ảnh dưới đây. Một ảnh có thể '
-                   'chụp nhiều màn. So với screens (số màn theo FILE TỔNG) của mã: đủ khi số màn khác nhau đã có '
-                   'ảnh ≥ screens. Báo người dùng mã thiếu / ảnh mờ, màn tắt; không tự kết luận khi ảnh không rõ.'},
+                   'chụp nhiều màn (vd 2 tivi cạnh nhau); nhiều ảnh chụp lại CÙNG một màn chỉ tính 1. So với required '
+                   '(số ảnh / màn cần theo FILE TỔNG) của mã: đủ khi số màn khác nhau đã có ảnh ≥ required. Báo người '
+                   'dùng theo từng mã: cần / thấy bao nhiêu màn, ảnh mờ, màn tắt; không tự kết luận khi ảnh không rõ.'},
             ensure_ascii=False, indent=1)}]
         for g in d.get('groups') or []:
             for im in g.get('images') or []:
-                label = f"{g['code']} · cần {g.get('screens') if g.get('screens') is not None else '?'} màn · {im['rel']}"
+                need = g.get('required') if g.get('required') is not None else g.get('screens')
+                label = f"{g['code']} · cần {need if need is not None else '?'} màn · {im['rel']}"
                 if im.get('data'):
                     content += [{'type': 'text', 'text': label},
                                 {'type': 'image', 'data': im['data'], 'mimeType': 'image/jpeg'}]

@@ -1,5 +1,7 @@
 """Thiết kế slide kiểu Canva: phần tử tự do, màu tự tương phản, AI chỉnh bằng lệnh, nhập mẫu PPTX."""
+import base64
 import io
+import json
 import os
 import sys
 import tempfile
@@ -540,6 +542,80 @@ class DesignServerTest(T.RemoteMcpTest):
         dt2 = dict(dt, **{'B/LNK01 (2).jpg': '2026:11:22 13:18:04'})                     # trùng giờ chụp = chép ảnh
         cross, same = self.S.find_duplicates({k: v for k, v in h.items() if 'LNK01' in k}, code, dt2)
         self.assertEqual((same[0]['kind'], same[0]['count']), ('same_photo', 2))
+
+    def test_missing_photos_web_and_ai(self):
+        """Kiểm tra thiếu ảnh: web gửi tên ảnh trên máy (FILE TỔNG theo bộ lọc / file list / mã);
+        điểm có ảnh mà chưa đủ số tấm → AI được dặn xem ảnh đếm màn (1 ảnh có thể chụp 2 tivi)."""
+        from openpyxl import Workbook
+        wb = Workbook()
+        ws = wb.active
+        ws.append(['STT', 'Code_RP', 'Name', 'Address', 'District', 'City', 'Channel', 'LCD'])
+        for i, (c, city, n) in enumerate([('LNK01', 'Hồ Chí Minh', 2), ('LNK02', 'Hồ Chí Minh', 3),
+                                          ('LNK05', 'Hồ Chí Minh', 1), ('LNK06', 'Hà Nội', 2)], 1):
+            ws.append([i, c, f'Điểm {c}', f'{i} Lê Lợi', 'Quận 1', city, 'Fastfood', n])
+        b = io.BytesIO()
+        wb.save(b)
+        con = self.S.db()
+        con.execute('INSERT INTO users (email, name, role, pass_hash, must_change, created_at) VALUES (?,?,?,?,0,?)',
+                    ('miss@x.vn', 'miss', 'user', self.S.hash_password('misspass1'), self.S.now_iso()))
+        con.commit()
+        uid = con.execute("SELECT id FROM users WHERE email='miss@x.vn'").fetchone()[0]
+        con.close()
+        st, d = self.req('PUT', f'/api/excel?target={uid}', self.admin, b.getvalue(),
+                         {'X-File-Name': urllib.parse.quote('Tong Fastfood.xlsx')})
+        self.assertEqual(st, 200, d)
+        sess = self.login('miss@x.vn', 'misspass1')
+        files = ['W48/LNK01_1.jpg', 'W48/LNK01_2.jpg', 'W48/sub/LNK02 (1).jpg', 'W48/KHONGCO_1.jpg']
+        st, r = self.req('POST', '/api/compare/list', sess, {'files': files, 'use_file_tong': True,
+                                                            'city': 'Hồ Chí Minh', 'channel': 'Tất cả kênh'})
+        self.assertEqual(st, 200, r)
+        s = r['summary']
+        self.assertEqual((s['n_list'], s['n_ok_sites'], s['n_missing_sites'], s['n_required'], s['n_photos']),
+                         (3, 1, 2, 6, 3), r)
+        self.assertIn('Hồ Chí Minh', r['list_name'])
+        miss = {x['code']: x for x in r['missing_photos']}
+        self.assertEqual((miss['LNK02']['required'], miss['LNK02']['photos'], miss['LNK02']['photo_codes'],
+                          miss['LNK02']['photo_files']), (3, 1, ['LNK02'], ['W48/sub/LNK02 (1).jpg']))
+        self.assertNotIn('photo_codes', miss['LNK05'])                    # 0 ảnh: chắc chắn thiếu, không cần xem
+        self.assertEqual((r['verify_codes'], r['verify_sites']), (['LNK02'], 1))
+        self.assertEqual({x['code'] for x in r['extra_photo_codes']}, {'KHONGCO'})
+        # FILE TỔNG cả nước (không lọc) → thêm LNK06 Hà Nội
+        st, r = self.req('POST', '/api/compare/list', sess, {'files': files, 'use_file_tong': True})
+        self.assertEqual(r['summary']['n_list'], 4)
+        # file list bán hàng tải lên từ máy
+        from test_store_server import make_xlsx
+        st, r = self.req('POST', '/api/compare/list', sess, {
+            'files': files, 'list_b64': base64.b64encode(make_xlsx(['LNK02', 'LNK77'])).decode(),
+            'list_name': 'List W48.xlsx'})
+        self.assertEqual(st, 200, r)
+        self.assertEqual((r['list_name'], r['summary']['n_list'], r['summary']['n_missing_sites'],
+                          r['summary']['n_not_in_master']), ('List W48.xlsx', 2, 2, 1))     # LNK77 sai mã, 0 ảnh
+        st, r = self.req('POST', '/api/compare/list', sess, {'files': files, 'list_b64': 'bm90IGV4Y2Vs'})
+        self.assertEqual(st, 400)
+        # AI: link ảnh → «thiếu» theo số tấm; được dặn mở ảnh đếm màn với đúng mã, chia lượt ≤ 24 ảnh
+        reg, P, verifier = self.oauth_connect('miss@x.vn', 'misspass1')
+        st, _, h = self.req('POST', '/oauth/authorize', body={**P, 'email': 'miss@x.vn', 'password': 'misspass1',
+                                                               'action': 'allow'}, form=True, raw=True)
+        code = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(h['Location']).query))['code']
+        st, tok = self.req('POST', '/oauth/token', body={
+            'grant_type': 'authorization_code', 'code': code, 'client_id': reg['client_id'],
+            'redirect_uri': 'https://gemini.example/cb', 'code_verifier': verifier}, form=True)
+        at = tok['access_token']
+        link = 'https://drive.google.com/drive/folders/abc'
+        err, r = self.tool(at, 'autopptx_compare_list', {'codes': ['LNK01', 'LNK02', 'LNK05'], 'link': link})
+        self.assertFalse(err, r)
+        self.assertEqual(r['next']['tool'], 'autopptx_view_photos')
+        self.assertEqual(r['next']['calls'], [{'link': link, 'codes': ['LNK02'], 'max_per_code': 8, 'max_images': 24}])
+        self.assertIn('2 tivi', r['how'].replace('2–3 tivi', '2 tivi'))
+        self.assertNotIn('photo_files', r['missing_photos'][0])
+        d = self.mcp(at, 'tools/call', {'name': 'autopptx_view_photos', 'arguments': r['next']['calls'][0]})
+        v = d['result']['content']
+        info = json.loads(v[0]['text'])
+        self.assertEqual([(g['code'], g['required'], g['photos_total']) for g in info['groups']], [('LNK02', 3, 1)])
+        self.assertIn('cần 3 màn', v[1]['text'])
+        # chỉ có mã, không link ảnh → không dặn xem ảnh
+        err, r = self.tool(at, 'autopptx_compare_list', {'codes': ['LNK02']})
+        self.assertNotIn('next', r)
 
     def test_same_code_other_day_not_flagged(self):
         """Ảnh nghiệm thu chụp lại mỗi tuần (cùng mã RP, khác ngày) không phải ảnh trùng; chỉ báo khi khác mã RP."""
