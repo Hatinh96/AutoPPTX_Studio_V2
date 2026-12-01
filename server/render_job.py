@@ -87,8 +87,33 @@ def main(job_dir):
             st['msg'] = f'Đang dựng slide {done}/{total}'
             write()
 
-        rep, checklist = P.run(prep, prog, log, cancel)
-        files = [f for f in rep.files if f and os.path.isfile(f)]
+        if spec.get('output') == 'images':
+            # Chỉ ảnh gốc đã đóng dấu ngày giờ / địa chỉ (như app máy tính) → 1 file ZIP, thư mục theo mã.
+            from autopptx2 import exporter
+            import zipfile
+            st['msg'] = 'Đang đóng dấu ảnh…'
+            write(True)
+
+            def prog_img(done, total):
+                st['done'], st['total'] = done, total
+                st['msg'] = f'Đang đóng dấu ảnh {done}/{total}'
+                write()
+
+            img_dir = os.path.join(job_dir, 'stamped')
+            rep = exporter.export_stamped_images(prep.job, img_dir, prog_img, log, cancel)
+            zpath = os.path.join(out_dir, os.path.splitext(name)[0] + '_anh.zip')
+            st['msg'] = 'Đang đóng gói ZIP…'
+            write(True)
+            with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_STORED, allowZip64=True) as z:
+                for f in rep.files:
+                    z.write(f, os.path.relpath(f, img_dir).replace(os.sep, '/'))
+            import shutil
+            shutil.rmtree(img_dir, ignore_errors=True)
+            files = [zpath] if rep.files else []
+            checklist = None
+        else:
+            rep, checklist = P.run(prep, prog, log, cancel)
+            files = [f for f in rep.files if f and os.path.isfile(f)]
         if checklist and os.path.isfile(checklist):
             files.append(checklist)
         st['files'] = [{'name': os.path.basename(f), 'size': os.path.getsize(f)} for f in files]
@@ -102,7 +127,11 @@ def main(job_dir):
             st['state'], st['msg'] = 'cancelled', 'Đã huỷ.'
         else:
             st['state'] = 'done'
-            st['msg'] = f'Xong: {rep.slides} slide trong {rep.seconds:.0f} giây.'
+            st['msg'] = (f'Xong: {rep.slides} ảnh đã đóng dấu trong {rep.seconds:.0f} giây.'
+                         if spec.get('output') == 'images' else
+                         f'Xong: {rep.slides} slide trong {rep.seconds:.0f} giây.')
+            if spec.get('output') == 'images' and not rep.slides:
+                st['state'], st['msg'] = 'failed', 'Không đóng dấu được ảnh nào.'
     except Exception as e:
         traceback.print_exc()
         st['state'] = 'failed'

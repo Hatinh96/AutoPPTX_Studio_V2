@@ -1479,6 +1479,8 @@ REMOTE_TOOLS = [
         city=_T('Chỉ xuất tỉnh/thành này (tuỳ chọn)'),
         district=_T('Chỉ xuất quận/huyện này (tuỳ chọn)'),
         per_slide=_I('Số ảnh mỗi slide 1–9 (tuỳ chọn, mặc định theo mẫu)'),
+        output=_T('pptx (mặc định: báo cáo PowerPoint) | images (CHỈ ảnh gốc đã đóng dấu ngày giờ / địa chỉ, '
+                  'gói ZIP theo thư mục mã — không làm slide)'),
         codes={'type': 'array', 'items': {'type': 'string'},
                'description': 'CHỈ xuất ảnh của các mã này (vd các điểm trong list bán hàng sau autopptx_compare_list); '
                               'bỏ trống = mọi ảnh trong link'},
@@ -2759,6 +2761,7 @@ class Handler(BaseHTTPRequestHandler):
                 'avatar_dir': os.path.join(STORE, 'avatars'),
                 'preset_name': str(d.get('preset_name') or '')[:80],
                 'out_name': safe + '.pptx', 'excel_name': row['file_name'], 'user': u['email'],
+                'output': 'images' if str(d.get('output') or '').lower() in ('images', 'image', 'anh', 'ảnh') else 'pptx',
                 'row_overrides': row_overrides}
         with open(os.path.join(jd, 'job.json'), 'w', encoding='utf-8') as f:
             json.dump(spec, f, ensure_ascii=False)
@@ -3828,7 +3831,8 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                        ('minimap', 'minimap')):
             if a.get(src) is not None:
                 ov.setdefault('fx', {})[k] = bool(a[src])
-        body = {'title': str(a.get('title') or 'Report')[:120], 'use_default': True}
+        body = {'title': str(a.get('title') or 'Report')[:120], 'use_default': True,
+                'output': 'images' if str(a.get('output') or '').lower() in ('images', 'image', 'anh', 'ảnh') else 'pptx'}
         for k in ('preset_id', 'background'):
             if a.get(k):
                 body[k] = a[k]

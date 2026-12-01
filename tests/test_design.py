@@ -316,6 +316,31 @@ class DesignServerTest(T.RemoteMcpTest):
         st, j = self.req('GET', f"/api/jobs/{out['job_id']}", at)
         self.assertEqual(j['job']['photos'], 1)                 # chỉ 1 ảnh của LNK02 (bỏ LNK01, KHONGCO)
 
+    def test_export_stamped_images_zip(self):
+        """Xuất CHỈ ảnh đã đóng dấu (không PPTX) → 1 file ZIP, thư mục theo mã, ảnh đã in chữ."""
+        import zipfile
+        _, tok = self.full_connect()
+        at = tok['access_token']
+        err, out = self.tool(at, 'autopptx_export_from_link', {
+            'link': 'https://drive.google.com/drive/folders/abc', 'title': 'Ảnh W48', 'output': 'images',
+            'stamp_datetime': True})
+        self.assertFalse(err, out)
+        t0 = time.time()
+        while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+            err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+        self.assertEqual(out['state'], 'done', out)
+        self.assertIn('ảnh đã đóng dấu', out.get('msg', ''))
+        names = [f['name'] for f in out['files']]
+        self.assertEqual(names, ['Ảnh W48_anh.zip'])
+        st, b, _ = self.req('GET', out['files'][0]['download_url'][len(self.base):], raw=True)
+        z = zipfile.ZipFile(io.BytesIO(b))
+        files = sorted(z.namelist())
+        self.assertEqual(files, ['KHONGCO/KHONGCO_1.jpg', 'LNK01/LNK01_1.jpg', 'LNK01/LNK01_2.jpg', 'LNK02/LNK02 (1).jpg'])
+        orig = self.photos['Tuần 48/LNK01_1.jpg']
+        im = Image.open(io.BytesIO(z.read('LNK01/LNK01_1.jpg')))
+        self.assertEqual(im.size, (320, 240))                          # giữ nguyên kích thước ảnh gốc
+        self.assertNotEqual(z.read('LNK01/LNK01_1.jpg'), orig)          # đã in dấu
+
     def test_import_endpoint(self):
         from pptx import Presentation
         from pptx.util import Inches

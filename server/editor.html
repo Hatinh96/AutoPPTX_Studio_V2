@@ -1611,8 +1611,10 @@ $('#bExport').onclick = () => {
   const a = S.ana, c = a.counts, miss = S.groups.filter(g => !g.avatar && S.opts.visible.avatar).map(g => g.code), none = S.groups.filter(g => g.kind === 'none').map(g => g.code);
   const files = S.groups.flatMap(g => g.files), bytes = files.reduce((x, r) => x + (S.files.get(r)?.size || 0), 0);
   const title = (S.presetName || 'Report').replace(/[^\p{L}\p{N} _.-]+/gu, ' ').trim() + '_' + new Date().toLocaleDateString('sv-SE');
-  modal('Xuất PPTX trên máy chủ', `<div class="small muted">${a.groups.length} nhóm · ${files.length} ảnh · ${fmtB(bytes)} · mẫu ${esc(S.presetName || 'riêng')} · ${esc(S.opts.channel_filter)}</div>
+  modal('Xuất trên máy chủ', `<div class="small muted">${a.groups.length} nhóm · ${files.length} ảnh · ${fmtB(bytes)} · mẫu ${esc(S.presetName || 'riêng')} · ${esc(S.opts.channel_filter)}</div>
     <label class="f">Tên file<input class="inp" id="xTitle" value="${esc(title)}"></label>
+    <div class="seg" role="radiogroup" aria-label="Xuất ra" style="align-self:flex-start"><button data-out="pptx" class="on">Báo cáo PPTX</button><button data-out="images">Chỉ ảnh đã đóng dấu (ZIP)</button></div>
+    <span class="tiny muted" id="xOutHint">Slide đầy đủ: ảnh, avatar, bảng thông tin.</span>
     ${none.length ? `<div class="small warn">${none.length} mã ảnh không có trong FILE TỔNG: ${none.slice(0, 20).map(esc).join(', ')}${none.length > 20 ? '…' : ''} — slide vẫn xuất, bảng thông tin để trống.</div>` : '<div class="small ok">Mọi mã ảnh đều có trong FILE TỔNG.</div>'}
     ${miss.length ? `<div class="small warn">${miss.length} mã thiếu avatar: ${miss.slice(0, 20).map(esc).join(', ')}${miss.length > 20 ? '…' : ''}</div>` : ''}
     <div class="card" style="gap:6px">
@@ -1620,9 +1622,11 @@ $('#bExport').onclick = () => {
       <label class="c"><input type="checkbox" id="xLoc" ${S.opts.fx.stamp_location ? 'checked' : ''}> In địa điểm theo GPS của ảnh (đường · phường · quận · tỉnh)</label>
       <span class="tiny muted" id="xGps">Đang kiểm tra GPS trong ảnh…</span>
     </div>`,
-    [['Huỷ', 'btn', null], ['Tải ảnh lên & xuất', 'btn pri', ov => ov.querySelector('#xTitle').value.trim() || title]],
+    [['Huỷ', 'btn', null], ['Tải ảnh lên & xuất', 'btn pri', ov => ({title: ov.querySelector('#xTitle').value.trim() || title, output: ov.querySelector('[data-out].on').dataset.out})]],
     {onOpen: ov => {
       const fx = S.opts.fx;
+      ov.querySelectorAll('[data-out]').forEach(b => b.onclick = () => { ov.querySelectorAll('[data-out]').forEach(x => x.classList.toggle('on', x === b));
+        ov.querySelector('#xOutHint').textContent = b.dataset.out === 'images' ? 'Ảnh gốc giữ nguyên độ phân giải, in ngày giờ / địa chỉ theo tab Dấu, xếp vào thư mục theo mã — không làm slide.' : 'Slide đầy đủ: ảnh, avatar, bảng thông tin.'; });
       ov.querySelector('#xTs').onchange = e => { fx.use_timestamp = e.target.checked; saveDraft(); renderSlide(); if (S.tab === 'dau') renderSide(); };
       ov.querySelector('#xLoc').onchange = e => { fx.stamp_location = e.target.checked; saveDraft(); if (S.tab === 'dau') renderSide(); };
       countGps(files).then(([n, jpg]) => {
@@ -1632,7 +1636,7 @@ $('#bExport').onclick = () => {
         el.textContent = n === jpg ? `Cả ${jpg} ảnh đều có GPS.`
           : `${n}/${jpg} ảnh có GPS — ${jpg - n} ảnh không có toạ độ (thường do gửi qua Zalo/Messenger hoặc camera tắt định vị) sẽ không in được địa chỉ.`;
       });
-    }}).then(t => { if (t) runExport(t, files); });
+    }}).then(t => { if (t) runExport(t.title, files, t.output); });
 };
 async function countGps(rels){
   S.gps = S.gps || new Map();
@@ -1648,13 +1652,13 @@ async function countGps(rels){
   await Promise.all([worker(), worker(), worker(), worker()]);
   return [n, jpg];
 }
-function runExport(title, files){
+function runExport(title, files, output = 'pptx'){
   const ov = document.createElement('div'); ov.className = 'ovl';
-  ov.innerHTML = `<div class="dlg"><div class="hd2"><div style="flex:1"><h2 style="margin:0;font-size:17px">Xuất PPTX trên máy chủ</h2><span class="small muted">${esc(title)}</span></div><button class="btn icon ghost" id="xMin" aria-label="Thu nhỏ, xuất tiếp ở nền">—</button></div>
+  ov.innerHTML = `<div class="dlg"><div class="hd2"><div style="flex:1"><h2 style="margin:0;font-size:17px">${output === 'images' ? 'Xuất ảnh đã đóng dấu' : 'Xuất PPTX trên máy chủ'}</h2><span class="small muted">${esc(title)}</span></div><button class="btn icon ghost" id="xMin" aria-label="Thu nhỏ, xuất tiếp ở nền">—</button></div>
     <div class="bd" id="xSteps"></div><div class="ft"><span class="small muted" style="flex:1;min-width:220px">Có thể thu nhỏ hộp này. Kết quả giữ 1 ngày trong «Lần xuất».</span><button class="btn danger" id="xCancel">Huỷ xuất</button><button class="btn pri" id="xClose" disabled>Đóng</button></div></div>`;
   document.body.appendChild(ov);
   const st = [{t: 'Đối chiếu ảnh với FILE TỔNG', s: 'done', d: `${S.groups.length} mã · ${S.ana.counts.none} không có trong FILE TỔNG · ${S.groups.filter(g => !g.avatar).length} thiếu avatar`},
-    {t: 'Tải ảnh lên máy chủ', s: 'run', d: 'Đang chuẩn bị…', p: 0}, {t: 'Dựng slide trên máy chủ', s: 'wait', d: 'Chờ'}, {t: 'Tải kết quả về', s: 'wait', d: ''}];
+    {t: 'Tải ảnh lên máy chủ', s: 'run', d: 'Đang chuẩn bị…', p: 0}, {t: output === 'images' ? 'Đóng dấu ảnh trên máy chủ' : 'Dựng slide trên máy chủ', s: 'wait', d: 'Chờ'}, {t: 'Tải kết quả về', s: 'wait', d: ''}];
   const paint = () => { $('#xSteps').innerHTML = st.map((x, i) => `<div class="stp ${x.s}"><span class="b">${x.s === 'done' ? '✓' : i + 1}</span><div style="flex:1;display:flex;flex-direction:column;gap:6px;padding-bottom:6px"><span class="t">${esc(x.t)}</span><span class="small muted">${x.html || esc(x.d)}</span>${x.p !== undefined && x.s === 'run' ? `<div class="bar"><i style="width:${(x.p * 100).toFixed(1)}%"></i></div>` : ''}</div></div>`).join(''); };
   paint();
   let stop = false, jid = null;
@@ -1666,7 +1670,7 @@ function runExport(title, files){
     x.upload.onprogress = e => onp && onp(e.loaded); x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch(e){} (x.status === 200 && d.ok !== false) ? res(d) : rej(new Error(d.msg || 'Lỗi ' + x.status)); }; x.onerror = () => rej(new Error('Mất kết nối')); x.send(file); });
   (async () => {
     try {
-      const j = await api('/jobs', {method: 'POST', json: {preset: {layout: S.layout, opts: S.opts}, background: S.bg, title}}); jid = j.id;
+      const j = await api('/jobs', {method: 'POST', json: {preset: {layout: S.layout, opts: S.opts}, background: S.bg, title, output}}); jid = j.id;
       const list = files.map(r => ({rel: r, file: S.files.get(r)})).filter(x => x.file), total = list.reduce((a, x) => a + x.file.size, 0);
       let sent = 0, done = 0, idx = 0; const inflight = new Map(), t0 = Date.now();
       const tick = () => { const cur = sent + [...inflight.values()].reduce((a, b) => a + b, 0), sec = (Date.now() - t0) / 1000, sp = cur / Math.max(sec, .5);
