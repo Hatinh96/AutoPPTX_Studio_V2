@@ -926,7 +926,8 @@ function renderSide(){
         <div class="drop" id="drop" role="button" tabindex="0"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#4aa3f5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2 2h10v10H3z"/><path d="M12 12v5M9.5 14.5 12 12l2.5 2.5"/></svg>
           <b style="color:var(--text);font-weight:500">Kéo thả thư mục vào đây</b><span class="small">hoặc bấm để chọn — gồm cả thư mục con</span></div>
         ${S.folders.map((x, i) => `<div class="fold"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9c9d2" stroke-width="2"><path d="M3 7h6l2 2h10v10H3z"/></svg><div><b>${esc(x.name)}</b><span class="tiny muted">${x.items.length} ảnh · ${fmtB(x.bytes)} · trên máy, chưa tải lên</span></div><button class="btn icon sm ghost" data-rmf="${i}" aria-label="Bỏ thư mục">×</button></div>`).join('')}
-        ${photos ? `<div class="g3"><div class="stat"><b>${a ? a.groups_all : '…'}</b><span>mã ảnh</span></div><div class="stat"><b class="ok">${c ? c.avatar : '…'}</b><span>có avatar</span></div><div class="stat"><b class="${c && (c.none + c.fuzzy) ? 'warn' : ''}">${c ? c.none + c.fuzzy : '…'}</b><span>lệch FILE TỔNG</span></div></div>` : ''}
+        ${photos ? `<div class="g3"><div class="stat"><b>${a ? a.groups_all : '…'}</b><span>mã ảnh</span></div><div class="stat"><b class="ok">${c ? c.avatar : '…'}</b><span>có avatar</span></div><div class="stat"><b class="${c && (c.none + c.fuzzy) ? 'warn' : ''}">${c ? c.none + c.fuzzy : '…'}</b><span>lệch FILE TỔNG</span></div></div>
+        <button class="btn" id="bDup" style="justify-content:center" title="So trên máy bạn: cùng ảnh dùng cho 2 điểm khác nhau, ảnh trùng, ảnh quá tối">Kiểm tra ảnh trùng / ảnh tối${S.dupResult ? ` · ${S.dupResult.cross ? '⚠️ ' + S.dupResult.cross + ' nhóm khác điểm' : 'không trùng khác điểm'}` : ''}</button>` : ''}
       </div>
       <div class="card"><div class="h">Xếp &amp; chia slide</div>
         <div class="g2"><label class="f">Xếp slide<select class="inp" data-o="sort_mode">${opt('city', o.sort_mode, 'Tỉnh Bắc → Nam')}${opt('list', o.sort_mode, 'Thứ tự FILE TỔNG')}</select></label>
@@ -937,6 +938,7 @@ function renderSide(){
     const dr = $('#drop');
     dr.onclick = () => $('#dirInput').click(); dr.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') $('#dirInput').click(); };
     dr.ondragover = e => { e.preventDefault(); dr.classList.add('over'); }; dr.ondragleave = () => dr.classList.remove('over'); dr.ondrop = onDrop;
+    if ($('#bDup')) $('#bDup').onclick = () => window.dupCheckDlg ? window.dupCheckDlg() : toast('Đang tải công cụ kiểm tra ảnh — thử lại sau giây lát.');
     $('#bSync').onclick = async () => { await loadFields(); await loadBgs(); reanalyze(); renderSide(); toast('Đã đồng bộ FILE TỔNG, avatar, ảnh nền.'); };
     $('#bGuide').onclick = () => modal('Thứ tự thao tác', `<ol style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px"><li>Nguồn: chọn kênh / tỉnh / quận, thêm thư mục ảnh (kéo thả được).</li><li>Mẫu: chọn mẫu slide và ảnh nền; kéo thả phần tử trên slide để chỉnh.</li><li>Dấu: bật đóng dấu ngày giờ / mini-map.</li><li>Bấm <b>Xuất PPTX</b> — ảnh được tải lên, máy chủ dựng slide, bạn tải file về.</li></ol>`);
     s.querySelectorAll('[data-rmf]').forEach(b => b.onclick = () => { const i = +b.dataset.rmf; S.folders[i].items.forEach(x => S.files.delete(x.rel)); S.folders.splice(i, 1); renderSide(); reanalyze(); });
@@ -1769,5 +1771,6 @@ async function downloadsDlg(){
 
 api('/me').then(d => enter(d.user)).catch(() => showLogin());
 </script>
+<script src="static/dupcheck.js?v=1"></script>
 </body>
 </html>

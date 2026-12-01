@@ -723,7 +723,8 @@ def link_list_async(link, wait=0.0):
                     else:
                         (prov, entries), info = LF.list_photos(link, link_workdir(link)), {}
                     st.update(state='ready', prov=prov, entries=entries, ts=time.time(), info=info,
-                              exif={'state': 'checking'}, exif_done=threading.Event())
+                              exif={'state': 'checking'}, exif_done=threading.Event(),
+                              dups_done=threading.Event())
                     threading.Thread(target=exif_sample, args=(st,), daemon=True, name='exif').start()
                 except LF.LinkError as e:
                     st.update(state='error', error=str(e))
@@ -745,14 +746,14 @@ EXIF_SAMPLE = 40               # số ảnh đọc thử EXIF mỗi link (rải 
 def exif_brief(head):
     """(có GPS, có ngày chụp) từ phần đầu file JPEG — tự tìm khối APP1 'Exif', không cần cả ảnh."""
     g, date = exif_parse(head)
-    return bool(g), date
+    return bool(g), bool(date)
 
 
 def exif_parse(head):
-    """((lat, lon) | None, có ngày chụp) từ phần đầu file JPEG."""
+    """((lat, lon) | None, ngày giờ chụp «YYYY:MM:DD HH:MM:SS» | None) từ phần đầu file JPEG."""
     i, n = 2, len(head)
     if head[:2] != b'\xff\xd8':
-        return None, False
+        return None, None
     while i + 4 <= n:
         if head[i] != 0xFF:
             break
@@ -763,7 +764,7 @@ def exif_parse(head):
             try:
                 ex = Image.Exif()
                 ex.load(head[i + 4:i + 2 + ln])
-                date = bool(ex.get_ifd(0x8769).get(36867) or ex.get(306))
+                date = str(ex.get_ifd(0x8769).get(36867) or ex.get(306) or '').strip('\x00 ') or None
                 g = ex.get_ifd(0x8825)
                 try:
                     deg = lambda v: float(v[0]) + float(v[1]) / 60 + float(v[2]) / 3600
@@ -777,9 +778,9 @@ def exif_parse(head):
                     gps = None
                 return gps, date
             except Exception:
-                return None, False
+                return None, None
         i += 2 + ln
-    return None, False
+    return None, None
 
 
 def exif_sample(st):
@@ -815,6 +816,157 @@ def exif_sample(st):
     geo_prefetch(st)
 
 
+DUP_MAX_DIST = 5                # dấu vân dHash 64 bit lệch ≤ 5 bit = ảnh trùng / gần giống
+DUP_FULL_FETCH = 400            # ảnh không có ảnh thu nhỏ EXIF: tải cả ảnh để so, tối đa bấy nhiêu ảnh / link
+_ORIENT_OPS = {2: 'FLIP_LEFT_RIGHT', 3: 'ROTATE_180', 4: 'FLIP_TOP_BOTTOM', 5: 'TRANSPOSE',
+               6: 'ROTATE_270', 7: 'TRANSVERSE', 8: 'ROTATE_90'}
+
+
+def _tiff_thumb(t):
+    """(JPEG thu nhỏ trong IFD1 | None, hướng xoay ảnh gốc) từ khối TIFF của EXIF."""
+    if len(t) < 8 or t[:2] not in (b'II', b'MM'):
+        return None, 1
+    bo = 'little' if t[:2] == b'II' else 'big'
+    u16 = lambda o: int.from_bytes(t[o:o + 2], bo)
+    u32 = lambda o: int.from_bytes(t[o:o + 4], bo)
+    try:
+        ifd0 = u32(4)
+        cnt = u16(ifd0)
+        orient = 1
+        for k in range(cnt):
+            e = ifd0 + 2 + 12 * k
+            if u16(e) == 0x0112:
+                orient = u16(e + 8)
+        ifd1 = u32(ifd0 + 2 + 12 * cnt)
+        if not ifd1 or ifd1 + 2 > len(t):
+            return None, orient
+        off = ln = None
+        for k in range(u16(ifd1)):
+            e = ifd1 + 2 + 12 * k
+            tag = u16(e)
+            if tag == 0x0201:
+                off = u32(e + 8)
+            elif tag == 0x0202:
+                ln = u32(e + 8)
+        if off and ln and off + ln <= len(t) and t[off:off + 2] == b'\xff\xd8':
+            return t[off:off + ln], orient
+        return None, orient
+    except Exception:
+        return None, 1
+
+
+def exif_thumb(head):
+    """Ảnh thu nhỏ (~160×120) máy ảnh nhúng sẵn trong EXIF + hướng xoay — so trùng không cần tải cả ảnh."""
+    i, n = 2, len(head)
+    if head[:2] != b'\xff\xd8':
+        return None, 1
+    while i + 4 <= n:
+        if head[i] != 0xFF:
+            break
+        mk, ln = head[i + 1], int.from_bytes(head[i + 2:i + 4], 'big')
+        if mk == 0xDA:
+            break
+        if mk == 0xE1 and head[i + 4:i + 10] == b'Exif\x00\x00':
+            return _tiff_thumb(head[i + 10:i + 2 + ln])
+        i += 2 + ln
+    return None, 1
+
+
+def dhash(im, orient=1):
+    """Dấu vân 64 bit (dHash) — bền với nén lại, thu nhỏ, chỉnh sáng nhẹ. Bỏ viền đen (ảnh thu nhỏ có letterbox)."""
+    op = _ORIENT_OPS.get(orient)
+    if op:
+        im = im.transpose(getattr(Image.Transpose, op))
+    g = im.convert('L')
+    box = g.point(lambda v: 255 if v > 18 else 0).getbbox()
+    if box and (box[2] - box[0]) * (box[3] - box[1]) >= 0.5 * g.width * g.height:
+        g = g.crop(box)
+    px = list(g.resize((9, 8), Image.Resampling.BOX).tobytes())
+    if max(px) - min(px) < 10:              # ảnh gần như một màu (đen / trắng): không so — dễ báo trùng nhầm
+        return None
+    v = 0
+    for r in range(8):
+        for c in range(8):
+            v = (v << 1) | (px[r * 9 + c] < px[r * 9 + c + 1])
+    return v
+
+
+def _dt_sec(dt):
+    try:
+        return datetime.datetime.strptime(str(dt)[:19], '%Y:%m:%d %H:%M:%S').timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def find_duplicates(hashes, code_of, dt_of=None, max_dist=DUP_MAX_DIST):
+    """{rel: hash} → nhóm ảnh trùng.
+
+    - CÙNG MỘT TẤM ẢNH (trùng giờ chụp; hoặc mất EXIF mà dấu vân gần như y hệt): báo cả cùng điểm lẫn khác điểm.
+    - CÙNG KHUNG CẢNH nhưng chụp lúc khác: cùng điểm là bình thường (chụp 1 màn hình cho nhiều chiến dịch) —
+      KHÔNG báo; khác điểm → báo «nghi đặt nhầm mã» (ảnh điểm A thật ra chụp ở điểm B).
+    Tìm cặp nhanh: 64 bit chia 8 khúc 8 bit — 2 dấu lệch ≤ 7 bit chắc chắn trùng ít nhất 1 khúc."""
+    dt_of = dt_of or {}
+    rels = list(hashes)
+    buckets = {}
+    for i, r in enumerate(rels):
+        h = hashes[r]
+        for b in range(8):
+            buckets.setdefault((b, (h >> (8 * b)) & 0xFF), []).append(i)
+    seen, edges = set(), []
+    for ids in buckets.values():
+        if len(ids) < 2 or len(ids) > 400:          # khúc quá phổ biến (ảnh gần như một màu) — bỏ qua
+            continue
+        for x in range(len(ids)):
+            for y in range(x + 1, len(ids)):
+                i, j = ids[x], ids[y]
+                if (i, j) in seen:
+                    continue
+                seen.add((i, j))
+                d = bin(hashes[rels[i]] ^ hashes[rels[j]]).count('1')
+                if d > max_dist:
+                    continue
+                ti, tj = _dt_sec(dt_of.get(rels[i])), _dt_sec(dt_of.get(rels[j]))
+                same_photo = (ti is not None and ti == tj) or ((ti is None or tj is None) and d <= 2)
+                cross = (code_of.get(rels[i]) or '?') != (code_of.get(rels[j]) or '?')
+                if same_photo or cross:
+                    gap = abs(ti - tj) if ti is not None and tj is not None else None
+                    edges.append((i, j, d, same_photo, gap))
+    parent = list(range(len(rels)))
+
+    def root(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i, j, *_ in edges:
+        parent[root(i)] = root(j)
+    groups = {}
+    for i, j, d, same_photo, gap in edges:
+        g = groups.setdefault(root(i), {'ids': set(), 'same_photo': False, 'dmin': 64, 'gap': None})
+        g['ids'] |= {i, j}
+        g['same_photo'] |= same_photo
+        g['dmin'] = min(g['dmin'], d)
+        if gap is not None and not same_photo:
+            g['gap'] = gap if g['gap'] is None else min(g['gap'], gap)
+    cross, same = [], []
+    for g in groups.values():
+        photos = sorted(rels[i] for i in g['ids'])
+        codes = sorted({code_of.get(r) or '?' for r in photos})
+        item = {'codes': codes, 'photos': photos[:12], 'count': len(photos),
+                'kind': 'same_photo' if g['same_photo'] else 'same_scene',
+                'match': 'cùng một tấm ảnh' if g['same_photo'] else 'cùng khung cảnh, chụp lúc khác'}
+        if g['gap'] is not None:
+            item['seconds_apart'] = int(g['gap'])
+        if len(codes) > 1:
+            cross.append(item)
+        elif g['same_photo']:
+            same.append(item)
+    cross.sort(key=lambda g: (g['kind'] != 'same_photo', -len(g['codes']), -g['count']))
+    same.sort(key=lambda g: -g['count'])
+    return cross, same
+
+
 GEO_PREFETCH_MAX = 400          # số điểm (ô ~110 m) tra sẵn địa chỉ tối đa mỗi link
 GEO_PREFETCH_PHOTOS = 6000      # số ảnh đọc toạ độ tối đa mỗi link
 
@@ -830,19 +982,64 @@ def geo_prefetch(st):
         jpgs = [e for e in st.get('entries') or []
                 if str(e.get('rel', '')).lower().endswith(('.jpg', '.jpeg'))][:GEO_PREFETCH_PHOTOS]
         st['geo'] = {'state': 'reading', 'photos': len(jpgs)}
-        coords = {}
+        st['dups'] = {'state': 'checking'}
+        coords, hashes, need_full, dt_of = {}, {}, [], {}
 
         def one(e):
             try:
-                g, _d = exif_parse(head(e))
+                h = head(e)
             except Exception:
-                g = None
+                return
+            try:
+                g, dt = exif_parse(h)
+            except Exception:
+                g = dt = None
             if g:
                 coords[e['rel']] = g
+            if dt:
+                dt_of[e['rel']] = dt
+            try:
+                th, orient = exif_thumb(h)
+                hv = dhash(Image.open(io.BytesIO(th)), orient) if th else None
+                if hv is not None:
+                    hashes[e['rel']] = hv
+                elif not th:
+                    need_full.append(e)
+            except Exception:
+                need_full.append(e)
+
+        def full(e):                           # không có ảnh thu nhỏ EXIF (vd ảnh qua Zalo): giải mã ảnh thu nhỏ
+            try:
+                data = open(e['path'], 'rb').read() if e.get('path') else LF.fetch(e)
+                im = Image.open(io.BytesIO(data))
+                try:
+                    im.draft('RGB', (320, 240))
+                except Exception:
+                    pass
+                hv = dhash(ImageOps.exif_transpose(im))
+                if hv is not None:
+                    hashes[e['rel']] = hv
+            except Exception:
+                pass
 
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(6) as ex:
             list(ex.map(one, jpgs))
+            others = [e for e in st.get('entries') or [] if not str(e.get('rel', '')).lower().endswith(('.jpg', '.jpeg'))]
+            list(ex.map(full, (need_full + others)[:DUP_FULL_FETCH]))
+        try:
+            P = _pipeline()
+            code_of = {r: c for c, rs in P.group_names(list(hashes)).items() for r in rs}
+            cross, same = find_duplicates(hashes, code_of, dt_of)
+            n_all = len(st.get('entries') or [])
+            st['dups'] = {'state': 'ready', 'checked': len(hashes), 'not_checked': max(0, n_all - len(hashes)),
+                          'cross_code': cross[:60], 'same_code': same[:60],
+                          'cross_count': len(cross), 'same_count': len(same)}
+        except Exception as e:
+            st['dups'] = {'state': 'error', 'msg': type(e).__name__}
+        finally:
+            if st.get('dups_done'):
+                st['dups_done'].set()
         cells = {}
         for g in coords.values():
             cells.setdefault(E._cell_key(*g), g)
@@ -854,6 +1051,10 @@ def geo_prefetch(st):
         st['geo']['state'] = 'ready'
     except Exception as e:
         st['geo'] = {'state': 'error', 'msg': type(e).__name__}
+        if (st.get('dups') or {}).get('state') in (None, 'checking'):
+            st['dups'] = {'state': 'error', 'msg': type(e).__name__}
+        if st.get('dups_done'):
+            st['dups_done'].set()
 
 
 BG_PREVIEW_MAX = 24            # số ảnh nền / logo gửi kèm ảnh thu nhỏ cho AI
@@ -1047,6 +1248,34 @@ def filter_folders(entries, folders):
             if (w == root and '/' not in rest) or rest.startswith(w + '/') or full.startswith(w + '/'):
                 out.append(e)
                 break
+    return out
+
+
+def dup_summary(items, multi=False):
+    """Tóm tắt ảnh trùng cho AI. Nhiều link: so trong từng link (chưa so chéo giữa các link)."""
+    if any((x or {}).get('state') in (None, 'checking') for x in items):
+        return {'state': 'checking', 'note': 'Đang so ảnh trùng — gọi lại autopptx_check_link sau vài giây.'}
+    ready = [x for x in items if x.get('state') == 'ready']
+    if not ready:
+        return {'state': 'error'}
+    cross = [g for x in ready for g in x.get('cross_code') or []]
+    same = [g for x in ready for g in x.get('same_code') or []]
+    out = {'state': 'ready', 'checked': sum(x.get('checked') or 0 for x in ready),
+           'not_checked': sum(x.get('not_checked') or 0 for x in ready),
+           'cross_code_groups': sum(x.get('cross_count') or 0 for x in ready),
+           'same_code_groups': sum(x.get('same_count') or 0 for x in ready),
+           'cross_code': cross[:30], 'same_code': same[:20]}
+    notes = []
+    if cross:
+        notes.append(f'⚠️ {out["cross_code_groups"]} nhóm ảnh ở CÁC ĐIỂM KHÁC NHAU nhưng là cùng một tấm ảnh (kind=same_photo) '
+                     'hoặc cùng khung cảnh chụp cách nhau vài giây (kind=same_scene, seconds_apart) — nghi đặt nhầm '
+                     'mã / dùng lại ảnh. Báo người dùng kiểm tra từng nhóm trước khi xuất.')
+    if same:
+        notes.append(f'{out["same_code_groups"]} nhóm cùng một tấm ảnh bị chép nhiều lần trong cùng điểm — báo nhẹ.')
+    out['note'] = ' '.join(notes) or ('Không thấy ảnh trùng (ảnh cùng một màn hình chụp cho nhiều chiến dịch là bình '
+                                      'thường, không tính).')
+    if multi:
+        out['note'] += ' (So trùng trong từng link.)'
     return out
 
 
@@ -1646,7 +1875,8 @@ REMOTE_TOOLS = [
      _O(), 'mt_filters'),
     ('autopptx_check_link',
      'Kiểm tra link thư mục ảnh TRƯỚC khi xuất: số ảnh, số slide, mã không có trong FILE TỔNG, mã ghép gần đúng, '
-     'mã thiếu avatar, exif (bao nhiêu ảnh có GPS để in địa chỉ / có ngày chụp), folders (các plan / thư mục con: '
+     'mã thiếu avatar, duplicates (ảnh trùng / gần giống — nhất là cùng ảnh ở 2 điểm khác nhau), '
+     'exif (bao nhiêu ảnh có GPS để in địa chỉ / có ngày chụp), folders (các plan / thư mục con: '
      'số ảnh, số mã). Nhận nhiều link (links). Không xuất gì.',
      _O(link=_LINK, links={'type': 'array', 'items': {'type': 'string'},
                'description': 'NHIỀU link (thư mục / file nén) gộp chung một lần — dùng thay hoặc cùng link'},
@@ -4015,6 +4245,15 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                 out['address_prefetch'] = {'locations': n_loc, 'done': n_done,
                                            'note': f'Máy chủ đang tra sẵn địa chỉ {n_done}/{n_loc} điểm (~1 giây / điểm) — '
                                                    'xuất sau khi xong thì dấu địa chỉ in ngay.'}
+        except ApiError:
+            pass
+        try:
+            sts = [_link_lists.get(l) or {} for l in req_links(body)]
+            t_end = time.time() + 4
+            for st_ in sts:
+                if st_.get('dups_done'):
+                    st_['dups_done'].wait(max(0.0, t_end - time.time()))
+            out['duplicates'] = dup_summary([st_.get('dups') or {} for st_ in sts], len(sts) > 1)
         except ApiError:
             pass
         fs = lst.get('folders') or {}

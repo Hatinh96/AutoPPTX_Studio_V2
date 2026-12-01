@@ -459,6 +459,88 @@ class DesignServerTest(T.RemoteMcpTest):
         finally:
             lf.list_photos = old
 
+    def test_duplicate_photos(self):
+        """Ảnh trùng: cùng ảnh ở 2 điểm khác nhau (đáng ngờ) và trong cùng điểm; ảnh một màu không báo nhầm."""
+        import random
+        import struct
+
+        def noise(seed, size=(400, 300)):
+            rnd = random.Random(seed)
+            im = Image.new('RGB', (40, 30))
+            im.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256)) for _ in range(1200)])
+            return im.resize(size, Image.Resampling.BICUBIC)
+
+        def jpeg(im, q=90, thumb=None):
+            b = io.BytesIO()
+            if thumb is None:
+                im.save(b, 'JPEG', quality=q)
+                return b.getvalue()
+            # EXIF tự dựng: IFD0 (hướng xoay = 1) → IFD1 trỏ tới ảnh thu nhỏ JPEG nhúng sẵn
+            tb = io.BytesIO()
+            thumb.save(tb, 'JPEG', quality=70)
+            t = tb.getvalue()
+            ifd0 = struct.pack('<H', 1) + struct.pack('<HHII', 0x0112, 3, 1, 1) + struct.pack('<I', 26)
+            ifd1 = struct.pack('<H', 2) + struct.pack('<HHII', 0x0201, 4, 1, 26 + 30) + \
+                struct.pack('<HHII', 0x0202, 4, 1, len(t)) + struct.pack('<I', 0)
+            tiff = b'II*\x00' + struct.pack('<I', 8) + ifd0 + ifd1 + t
+            im.save(b, 'JPEG', quality=q, exif=b'Exif\x00\x00' + tiff)
+            return b.getvalue()
+
+        a, b2 = noise(1), noise(2)
+        th = self.S.exif_thumb(jpeg(a, thumb=a.resize((160, 120))))
+        self.assertIsNotNone(th[0])
+        self.assertEqual(th[1], 1)
+        h_thumb = self.S.dhash(Image.open(io.BytesIO(th[0])))
+        h_full = self.S.dhash(Image.open(io.BytesIO(jpeg(a.resize((200, 150)), q=40))))   # bản nén lại qua Zalo
+        self.assertLessEqual(bin(h_thumb ^ h_full).count('1'), self.S.DUP_MAX_DIST)
+        h_other = self.S.dhash(b2)
+        self.assertGreater(bin(h_thumb ^ h_other).count('1'), 15)
+        self.assertIsNone(self.S.dhash(Image.new('RGB', (100, 80), (5, 5, 5))))           # ảnh đen: bỏ qua
+        lf = sys.modules['linkfetch']
+        dup_photos = {'W48/LNK01_1.jpg': jpeg(a, thumb=a.resize((160, 120))),
+                      'W48/LNK02_1.jpg': jpeg(a.resize((320, 240)), q=50),                 # ảnh LNK01 dùng cho LNK02
+                      'W48/LNK02_2.jpg': jpeg(b2), 'W48/LNK02_3.jpg': jpeg(b2, q=60),        # trùng trong cùng điểm
+                      'W48/LNK01_9.jpg': jpeg(noise(3)),
+                      'W48/DEN_1.jpg': jpeg(Image.new('RGB', (64, 48))), 'W48/DEN_2.jpg': jpeg(Image.new('RGB', (64, 48)))}
+        old = lf.list_photos
+
+        def fake(link, workdir=None):
+            if 'dups' in link:
+                return 'gdrive', [{'rel': r, 'size': len(x), 'data': x} for r, x in dup_photos.items()]
+            return old(link, workdir)
+
+        lf.list_photos = fake
+        try:
+            _, tok = self.full_connect()
+            err, r = self.tool(tok['access_token'], 'autopptx_check_link',
+                               {'link': 'https://drive.google.com/drive/folders/dups'})
+        finally:
+            lf.list_photos = old
+        self.assertFalse(err, r)
+        d = r['duplicates']
+        self.assertEqual(d['state'], 'ready', d)
+        self.assertEqual([g['codes'] for g in d['cross_code']], [['LNK01', 'LNK02']])
+        self.assertEqual(d['cross_code'][0]['photos'], ['W48/LNK01_1.jpg', 'W48/LNK02_1.jpg'])
+        self.assertEqual([g['photos'] for g in d['same_code']], [['W48/LNK02_2.jpg', 'W48/LNK02_3.jpg']])
+        self.assertIn('ĐIỂM KHÁC NHAU', d['note'])
+        # Ảnh thật: chụp 1 màn hình cho nhiều chiến dịch (cùng khung cảnh, cách vài giây) — cùng điểm KHÔNG báo;
+        # cùng khung cảnh mà tên 2 điểm khác nhau → nghi đặt nhầm mã, kèm số giây cách nhau.
+        scene = noise(7)
+        h = {'A/LNK01 (1).jpg': self.S.dhash(scene), 'B/LNK01 (2).jpg': self.S.dhash(scene),
+             'C/LNK02 (4).jpg': self.S.dhash(scene.resize((300, 225)))}
+        dt = {'A/LNK01 (1).jpg': '2026:11:22 13:18:04', 'B/LNK01 (2).jpg': '2026:11:22 13:18:12',
+              'C/LNK02 (4).jpg': '2026:11:22 13:17:43'}
+        code = {'A/LNK01 (1).jpg': 'LNK01', 'B/LNK01 (2).jpg': 'LNK01', 'C/LNK02 (4).jpg': 'LNK02'}
+        cross, same = self.S.find_duplicates(h, code, dt)
+        self.assertEqual(same, [])
+        self.assertEqual((cross[0]['codes'], cross[0]['kind'], cross[0]['seconds_apart']),
+                         (['LNK01', 'LNK02'], 'same_scene', 21))
+        cross, same = self.S.find_duplicates({k: v for k, v in h.items() if 'LNK01' in k}, code, dt)
+        self.assertEqual((cross, same), ([], []))
+        dt2 = dict(dt, **{'B/LNK01 (2).jpg': '2026:11:22 13:18:04'})                     # trùng giờ chụp = chép ảnh
+        cross, same = self.S.find_duplicates({k: v for k, v in h.items() if 'LNK01' in k}, code, dt2)
+        self.assertEqual((same[0]['kind'], same[0]['count']), ('same_photo', 2))
+
     def test_import_endpoint(self):
         from pptx import Presentation
         from pptx.util import Inches
