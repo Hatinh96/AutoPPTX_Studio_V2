@@ -301,6 +301,11 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
     secret_hash TEXT,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kv (
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL,                  -- JSON
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS agent_defaults (
     user_id INTEGER PRIMARY KEY,
     data TEXT NOT NULL,               -- JSON {preset, preset_name, background, settings, notes}
@@ -960,6 +965,61 @@ def _pipeline():
     return P
 
 
+def _design():
+    _pipeline()
+    from autopptx2 import design as D
+    return D
+
+
+def _slide_wh(preset):
+    from autopptx2.constants import slide_inches
+    return slide_inches(((preset or {}).get('opts') or {}).get('slide_size') or '16:9')
+
+
+def design_image_ok(rel, uid, shared_only=False):
+    """Ảnh dùng trong phần tử tự do: kho «backgrounds», ảnh chung hoặc của chính người dùng."""
+    rel = clean_rel(rel, 'backgrounds')
+    if not rel or not (rel.startswith('shared/') or (not shared_only and rel.startswith(f'users/{uid}/'))):
+        return None
+    return rel if os.path.isfile(store_path('backgrounds', rel)) else None
+
+
+def resolve_design_assets(preset, uid):
+    """Làm sạch phần tử tự do của preset; gắn đường dẫn ảnh thật (_path), bỏ ảnh không dùng được."""
+    lay = (preset or {}).get('layout') or {}
+    if 'extras' not in lay and 'order' not in lay:
+        return preset
+    D = _design()
+    lay = D.normalize_layout(lay)
+    keep = []
+    for e in lay.get('extras') or []:
+        e.pop('_path', None)
+        if e['type'] == 'image':
+            rel = design_image_ok(e.get('src'), uid)
+            if not rel:
+                continue
+            e['src'], e['_path'] = rel, store_path('backgrounds', rel)
+        keep.append(e)
+    lay['extras'] = keep
+    lay['order'] = D.draw_order(lay)
+    preset['layout'] = lay
+    return preset
+
+
+BRAND_DEFAULT = {'name': '', 'colors': ['#1774D2', '#E8B83C', '#1B2430', '#FFFFFF'], 'fonts': [], 'logos': []}
+
+
+def brand_kit(con):
+    r = con.execute("SELECT v, updated_at FROM kv WHERE k='brand'").fetchone()
+    try:
+        b = {**BRAND_DEFAULT, **json.loads(r['v'])} if r else dict(BRAND_DEFAULT)
+    except ValueError:
+        b = dict(BRAND_DEFAULT)
+    b['logos'] = [x for x in b.get('logos') or [] if design_image_ok(x, 0, shared_only=True)]
+    b['updated_at'] = r['updated_at'] if r else None
+    return b
+
+
 def sources_cached(con, excel_row):
     """FILE TỔNG + kho avatar đọc sẵn, làm mới khi Excel hoặc kho avatar đổi."""
     av = con.execute("SELECT COUNT(*) n, COALESCE(MAX(updated_at),'') t FROM files "
@@ -1142,6 +1202,7 @@ REMOTE_MCP_INSTRUCTIONS = (
     '(tên, địa chỉ, số màn… của từng mã) hoặc bổ sung mã thiếu trong FILE TỔNG: tham số texts. Muốn tính năng chưa có: '
     'autopptx_request_feature. Mỗi người dùng có mặc định riêng (mẫu, nền, tuỳ chọn, ghi chú): đọc bằng '
     'autopptx_get_default khi bắt đầu; người dùng nói «từ nay / mặc định…» thì autopptx_save_default. '
+    'Muốn thêm chữ / logo / khung / đổi vị trí, màu trên slide (như Canva) thì dùng autopptx_design. '
     'Không tự xuất khi người dùng chưa đồng ý.')
 
 _O = lambda required=(), **props: dict({'type': 'object', 'properties': props},
@@ -1220,6 +1281,20 @@ REMOTE_TOOLS = [
         codes={'type': 'array', 'items': {'type': 'string'}, 'description': 'Chỉ xem các Code_RP này (tuỳ chọn)'},
         max_images=_I('Tổng số ảnh trả về, 1–24 (mặc định 8 — ít ảnh thì AI phân tích nhanh hơn)'),
         max_per_code=_I('Số ảnh mỗi mã, 1–8 (mặc định 3)')), 'mt_view_photos'),
+    ('autopptx_design',
+     'THIẾT KẾ slide kiểu Canva cho các lần xuất của người dùng này: xem (action=get) và thêm / sửa / xoá phần tử '
+     '(action=apply): chữ (có biến {ten_diem}, {dia_chi}, {ngay}, {tuan}…), hình chữ nhật / bo góc / tròn, đường kẻ, '
+     'logo / ảnh; đổi vị trí, màu, cỡ của tiêu đề, bảng thông tin, ảnh hiện trường. Ví dụ ops: '
+     '[{"op":"add","type":"text","text":"BÁO CÁO {tuan}","position":"top_right","w":3,"h":0.5,"color":"#FFFFFF",'
+     '"fill":"#1774D2","radius":30,"bold":true,"size":16}, {"op":"update","id":"title","color":"auto"}, '
+     '{"op":"add","type":"image","src":"shared/logo/ga.png","position":"top_left","w":1.2,"h":0.6}, '
+     '{"op":"delete","id":"x1a2b3"}]. Gọi get trước để biết id, khổ slide và vị trí đang có.',
+     _O(action=_T('get (xem) | apply (áp ops) | reset (xoá mọi phần tử tự do)'),
+        ops=_T('JSON mảng lệnh: op = add | update | delete | order | clear; type = text | rect | ellipse | '
+               'line | image; x, y, w, h (inch), position (top_left, top_center, top_right, middle_left, center, '
+               'middle_right, bottom_left, bottom_center, bottom_right), text, size, color, fill, stroke, '
+               'stroke_w, radius (0–50), opacity, rot, bold, italic, align, valign, src, fit (contain|cover), '
+               'to (front|back|up|down)')), 'mt_design'),
     ('autopptx_request_feature',
      'Gửi đề xuất tính năng mới / góp ý cho quản trị AutoPPTX khi người dùng muốn thứ chưa có trong '
      'autopptx_list_options (vd thêm cột thông tin, kiểu slide mới).',
@@ -1241,10 +1316,10 @@ _POS = ['bottom_right', 'bottom_left', 'top_right', 'top_left']
 STYLE_OPTIONS = [
     ('layout.font.name', 'text', 'Font chữ chung (tiêu đề, bảng thông tin) — PowerPoint của người xem '
                                  'phải có font này; nên dùng Arial, Tahoma, Segoe UI, Times New Roman', None),
-    ('layout.font.color', 'color', 'Màu chữ chung (#RRGGBB)', None),
+    ('layout.font.color', 'color', 'Màu chữ chung (#RRGGBB; auto = tự đen / trắng theo ảnh nền)', None),
     ('layout.font.bold', 'bool', 'Chữ đậm', None),
     ('layout.font.italic', 'bool', 'Chữ nghiêng', None),
-    ('layout.title.color', 'color', 'Màu tiêu đề (tên điểm); trống = màu chữ chung', None),
+    ('layout.title.color', 'color', 'Màu tiêu đề (tên điểm); trống = màu chữ chung; auto = tự theo nền', None),
     ('layout.title.size', 'number', 'Cỡ chữ tiêu đề (pt)', (8, 60)),
     ('layout.title.align', 'choice', 'Căn tiêu đề', ['left', 'center', 'right']),
     ('layout.title.upper', 'bool', 'VIẾT HOA tiêu đề', None),
@@ -1253,7 +1328,7 @@ STYLE_OPTIONS = [
     ('layout.info.accent_color', 'color', 'Màu nhấn bảng thông tin (nhãn, đường kẻ); trống = mặc định', None),
     ('layout.info.align', 'choice', 'Căn chữ bảng thông tin', ['left', 'center', 'right']),
     ('layout.info.font', 'text', 'Font riêng cho bảng thông tin (trống = font chung)', None),
-    ('layout.channel.color', 'color', 'Màu dòng kênh (góc dưới slide)', None),
+    ('layout.channel.color', 'color', 'Màu dòng kênh (góc dưới slide); auto = tự theo nền', None),
     ('layout.channel.size', 'number', 'Cỡ chữ dòng kênh (pt)', (6, 40)),
     ('layout.image.fit_mode', 'choice', 'fill = ảnh lấp đầy khung (cắt mép), fit = vừa khung (không cắt)',
      ['fill', 'fit']),
@@ -1392,6 +1467,8 @@ def _coerce_style(key, v):
         s = str(v or '').strip()
         if s == '' and key in ('layout.title.color', 'layout.info.accent_color', 'layout.channel.color'):
             return ''
+        if s.lower() == 'auto' and key in ('layout.title.color', 'layout.channel.color', 'layout.font.color'):
+            return 'auto'       # tự chọn đen / trắng theo ảnh nền
         m = _COLOR_RE.match(s)
         if not m:
             raise ValueError('cần mã màu #RRGGBB, vd #FF0000')
@@ -1746,7 +1823,11 @@ class Handler(BaseHTTPRequestHandler):
                     out['via_api_key'] = self.via_key
                 return self.send_json(out)
             if p == '/me/agent-default':
-                return self.api_agent_default(con, u)
+                return self.api_agent_default(con, u, q=q)
+            if p == '/brand' and m == 'GET':
+                return self.send_json({'ok': True, 'brand': brand_kit(con)})
+            if p == '/design/import' and m == 'POST':
+                return self.api_design_import(con, u, q)
             if p == '/me/keys' or p.startswith('/me/keys/'):
                 return self.api_keys(con, u, p[len('/me/keys'):], own=True)
             if p == '/me/password' and m == 'POST':
@@ -2389,6 +2470,10 @@ class Handler(BaseHTTPRequestHandler):
                 apply_style(preset, d['settings'])
             except ValueError as e:
                 raise ApiError(400, str(e))
+        try:
+            preset = resolve_design_assets(preset, u['id'])
+        except ValueError as e:
+            raise ApiError(400, str(e))
         row_overrides = None
         if d.get('texts'):
             try:
@@ -2522,7 +2607,7 @@ class Handler(BaseHTTPRequestHandler):
             jobs.append(d)
         return self.send_json({'ok': True, 'online': online_users(con), 'jobs': jobs, 'me': u['id']})
 
-    def api_agent_default(self, con, u, company=False):
+    def api_agent_default(self, con, u, company=False, q=None):
         """Mặc định cho AI agent: mẫu + nền + tuỳ chọn + ghi chú AI cần nhớ.
 
         company=False: của từng tài khoản (/api/me/agent-default); company=True: chung cả công ty
@@ -2538,14 +2623,21 @@ class Handler(BaseHTTPRequestHandler):
         when = lambda uid: (con.execute('SELECT updated_at FROM agent_defaults WHERE user_id=?', (uid,)).fetchone()
                             or {'updated_at': None})['updated_at']
         if m == 'GET':
+            full = str((q or {}).get('full') or '') in ('1', 'true')
             if company:
-                return self.send_json({'ok': True, 'default': pick(comp), 'scope': 'company' if comp else None,
-                                       'updated_at': when(COMPANY_DEFAULT_UID)})
+                out = {'ok': True, 'default': pick(comp), 'scope': 'company' if comp else None,
+                       'updated_at': when(COMPANY_DEFAULT_UID)}
+                if full:
+                    out['preset'] = comp['preset'] if comp else builtin_presets()['Báo cáo']
+                return self.send_json(out)
             use = cur or comp
-            return self.send_json({'ok': True, 'default': pick(use),
-                                   'scope': 'mine' if cur else ('company' if comp else None),
-                                   'updated_at': when(u['id'] if cur else COMPANY_DEFAULT_UID),
-                                   'company': pick(comp)})
+            out = {'ok': True, 'default': pick(use),
+                   'scope': 'mine' if cur else ('company' if comp else None),
+                   'updated_at': when(u['id'] if cur else COMPANY_DEFAULT_UID),
+                   'company': pick(comp)}
+            if full:
+                out['preset'] = use['preset'] if use else builtin_presets()['Báo cáo']
+            return self.send_json(out)
         if m == 'DELETE':
             with _write_lock:
                 con.execute('DELETE FROM agent_defaults WHERE user_id=?', (target,))
@@ -2600,6 +2692,31 @@ class Handler(BaseHTTPRequestHandler):
             new['settings'] = {**(new.get('settings') or {}), **st}
         if 'notes' in d:
             new['notes'] = re.sub(r'[\x00-\x08\x0b-\x1f]+', ' ', str(d.get('notes') or '')).strip()[:1500]
+        D = _design()
+        notes = []
+        if d.get('design_ops'):
+            ops = d['design_ops']
+            if isinstance(ops, str):
+                try:
+                    ops = json.loads(ops)
+                except ValueError:
+                    raise ApiError(400, 'design_ops phải là JSON (mảng lệnh).')
+            try:
+                new['preset'], notes = D.apply_ops(new['preset'], ops, *_slide_wh(new['preset']))
+            except ValueError as e:
+                raise ApiError(400, str(e))
+        lay = new['preset'].get('layout') or {}
+        if 'extras' in lay:
+            lay = D.normalize_layout(lay)
+            for e in lay.get('extras') or []:
+                e.pop('_path', None)
+                if e['type'] == 'image':
+                    rel = design_image_ok(e.get('src'), u['id'], shared_only=company)
+                    if not rel:
+                        raise ApiError(400, ('Mặc định chung chỉ dùng được ảnh / logo chung (shared/): '
+                                             if company else 'Ảnh / logo không hợp lệ: ') + str(e.get('src'))[:80])
+                    e['src'] = rel
+            new['preset']['layout'] = lay
         raw = json.dumps(new, ensure_ascii=False)
         if len(raw) > 400_000:
             raise ApiError(413, 'Mặc định quá lớn.')
@@ -2611,8 +2728,86 @@ class Handler(BaseHTTPRequestHandler):
                                                  f'{new.get("background") or "nền trắng"}')
             con.commit()
         return self.send_json({'ok': True, 'default': pick(new), 'scope': 'company' if company else 'mine',
+                               'notes': notes,
                                'msg': 'Đã lưu mặc định chung cho cả công ty.' if company else
                                'Đã lưu mặc định cho AI.'})
+
+    # ── bộ nhận diện công ty (màu, font, logo dùng chung) ──
+    def api_brand_put(self, con, u):
+        d = self.read_json()
+        D = _design()
+        out = {'name': re.sub(r'[\x00-\x1f]+', ' ', str(d.get('name') or '')).strip()[:80]}
+        try:
+            cols = [D.color(c) for c in (d.get('colors') or [])][:24]
+        except ValueError as e:
+            raise ApiError(400, str(e))
+        out['colors'] = [c for i, c in enumerate(cols) if c and c not in cols[:i]]
+        out['fonts'] = [re.sub(r'[^\w .\-]+', '', str(f), flags=re.U).strip()[:60]
+                        for f in (d.get('fonts') or [])][:12]
+        out['fonts'] = [f for f in out['fonts'] if f]
+        logos = []
+        for x in (d.get('logos') or [])[:40]:
+            rel = design_image_ok(x, u['id'], shared_only=True)
+            if not rel:
+                raise ApiError(400, f'Logo chung phải là ảnh chung (shared/): {str(x)[:80]}')
+            logos.append(rel)
+        out['logos'] = logos
+        with _write_lock:
+            con.execute("INSERT INTO kv (k, v, updated_at) VALUES ('brand', ?, ?) ON CONFLICT(k) DO UPDATE "
+                        'SET v=excluded.v, updated_at=excluded.updated_at',
+                        (json.dumps(out, ensure_ascii=False), now_iso()))
+            audit(con, u['id'], 'brand', f'{len(out["colors"])} màu · {len(out["fonts"])} font · {len(logos)} logo')
+            con.commit()
+        return self.send_json({'ok': True, 'brand': brand_kit(con), 'msg': 'Đã lưu bộ nhận diện công ty.'})
+
+    # ── nhập mẫu từ một slide PPTX ──
+    def api_design_import(self, con, u, q):
+        data = self.read_body(limit=80 * 1024 * 1024)
+        if not data.startswith(b'PK'):
+            raise ApiError(400, 'Chọn file .pptx (PowerPoint).')
+        D = _design()
+        saved = []
+
+        def save_image(blob, ext, hint):
+            ext = str(ext or '').lower().lstrip('.')
+            if ext == 'jpeg':
+                ext = 'jpg'
+            if ext not in ('png', 'jpg', 'webp'):
+                try:                        # gif / tiff / bmp… → PNG
+                    im = Image.open(io.BytesIO(blob))
+                    b = io.BytesIO()
+                    im.convert('RGBA').save(b, 'PNG')
+                    blob, ext = b.getvalue(), 'png'
+                except Exception:
+                    return ''
+            sha = sha256_bytes(blob)
+            folder = f'users/{u["id"]}' if hint == 'nen' else f'users/{u["id"]}/logo'
+            rel = f'{folder}/mau-{hint}-{sha[:10]}.{ext}'
+            if not os.path.isfile(store_path('backgrounds', rel)):
+                atomic_write(store_path('backgrounds', rel), blob)
+                with _write_lock:
+                    record_file(con, 'backgrounds', rel, blob, sha, u['id'])
+                    con.commit()
+            saved.append(rel)
+            return rel
+
+        try:
+            slide_no = int(q.get('slide') or 1)
+        except ValueError:
+            slide_no = 1
+        try:
+            res = D.import_pptx(data, slide_no, save_image, map_photo=str(q.get('photo', '1')) != '0')
+        except ValueError as e:
+            raise ApiError(400, str(e))
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            raise ApiError(400, f'Không đọc được file PPTX ({type(e).__name__}).')
+        with _write_lock:
+            audit(con, u['id'], 'design-import', f'slide {res["slide_no"]}/{res["slides"]} · '
+                                                 f'{len(res["extras"])} phần tử · {len(saved)} ảnh')
+            con.commit()
+        return self.send_json({'ok': True, **res})
 
     def api_feedback(self, con, u):
         """Góp ý / đề xuất tính năng (AI agent gửi thay người dùng) — quản trị xem ở /api/admin/requests."""
@@ -3309,6 +3504,35 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                     content.append({'type': 'text', 'text': label + f" — không mở được ảnh ({im.get('error')})"})
         return {'_content': content}
 
+    def mt_design(self, a):
+        act = str(a.get('action') or 'get').strip().lower()
+        notes = []
+        if act in ('apply', 'reset'):
+            if act == 'reset':
+                ops = [{'op': 'clear'}]
+            else:
+                ops = a.get('ops')
+                if isinstance(ops, str):
+                    try:
+                        ops = json.loads(ops)
+                    except ValueError:
+                        raise ApiError(400, 'ops phải là JSON: mảng lệnh, vd [{"op":"add","type":"text",...}].')
+            r = self.loop('PATCH', '/me/agent-default', {'design_ops': ops})
+            notes = r.get('notes') or []
+        elif act != 'get':
+            raise ApiError(400, 'action phải là get, apply hoặc reset.')
+        d = self.loop('GET', '/me/agent-default?full=1')
+        preset = d.get('preset') or {}
+        out = _design().describe(preset, *_slide_wh(preset))
+        out['scope'] = d.get('scope') or 'builtin'
+        if notes:
+            out['done'] = notes
+        out['how'] = ('Toạ độ / cỡ tính bằng inch từ góc trên trái slide. Thêm / sửa bằng action=apply với ops. '
+                      'Lần xuất sau (autopptx_export_from_link) tự dùng thiết kế này. Logo / ảnh: lấy path từ '
+                      'autopptx_list_backgrounds (người dùng tải logo lên web). Màu chữ "auto" = tự đen / trắng '
+                      'theo nền. Chữ có biến trong {…} được thay theo từng điểm.')
+        return out
+
     def mt_feature(self, a):
         return self.loop('POST', '/feedback', {'text': a.get('description')})
 
@@ -3369,7 +3593,9 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                 pass
             return self.send_json({'ok': True})
         if p == '/agent-default':
-            return self.api_agent_default(con, u, company=True)
+            return self.api_agent_default(con, u, company=True, q=q)
+        if p == '/brand' and m == 'PUT':
+            return self.api_brand_put(con, u)
         if p == '/requests' and m == 'GET':
             rows = con.execute('SELECT f.*, u.email FROM feature_requests f LEFT JOIN users u ON u.id=f.user_id '
                                'ORDER BY f.id DESC LIMIT 200').fetchall()

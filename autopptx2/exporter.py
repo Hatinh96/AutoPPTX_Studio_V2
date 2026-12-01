@@ -1149,7 +1149,11 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
                          cancel, done_start, total_slides, include_overview=False,
                          include_store_index=False):
     """Ghi một file PPTX từ dict groups."""
-    L = job.layout
+    from . import design as D
+    # màu chữ 'auto' → đen / trắng theo nền dưới từng phần tử (tính một lần cho cả file)
+    L = D.resolve_auto_colors(job.layout, job.bg_image, *_job_slide_wh(job))
+    extras = {e['id']: e for e in D.clean_extras(L.get('extras'))}
+    draw_order = D.draw_order({**L, 'extras': list(extras.values())})
     font_cfg = L.get('font', {})
     vis = job.visible or {}
     merged = build_merged_groups(job.excel_by_code)
@@ -1203,7 +1207,7 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
                  else 'tỉnh/thành Bắc → Nam, rồi quận')
     log(f'Thứ tự slide: {sort_hint}.')
 
-    for code, paths in groups.items():
+    for stt, (code, paths) in enumerate(groups.items(), 1):
         if cancel is not None and cancel.is_set():
             raise ExportCancelled()
         paths = [p for p in (paths or []) if p]
@@ -1250,65 +1254,71 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
                 except Exception as e:
                     log(f'Lỗi ảnh nền: {e}')
 
-            if shown('image'):
-                fx_img = dict(job.fx or {})
-                fx_img.update(location_fx_fields(row))
-                _place_images(slide, batch, L['image'], job.img_ar, temp_dir, fx_img)
+            def draw_fixed(name):
+                if name == 'image' and shown('image'):
+                    fx_img = dict(job.fx or {})
+                    fx_img.update(location_fx_fields(row))
+                    _place_images(slide, batch, L['image'], job.img_ar, temp_dir, fx_img)
+                if name == 'avatar' and shown('avatar') and avatar_path:
+                    try:
+                        _place_avatar(slide, avatar_path, L['avatar'], temp_dir)
+                    except Exception as e:
+                        log(f'Lỗi avatar {code}: {e}')
+                if name == 'title' and shown('title'):
+                    tcfg = L['title']
+                    tx, ty, tw, thh = G.title_box(tcfg, job.slide_w)
+                    tb = slide.shapes.add_textbox(Inches(tx), Inches(ty),
+                                                  Inches(tw), Inches(thh))
+                    _style_fit_textbox(
+                        tb, G.title_string(tcfg, name_val, k, K), tw, thh,
+                        tcfg.get('size', 23),
+                        font_name=tcfg.get('font') or font_cfg.get('name', 'Arial'),
+                        bold=font_cfg.get('bold', True),
+                        italic=font_cfg.get('italic', False),
+                        rgb=_hex_rgb(tcfg.get('color') or
+                                     font_cfg.get('color') or '#000000'),
+                        align=tcfg.get('align', 'left'),
+                        max_lines=tcfg.get('max_lines', 2),
+                        min_size=tcfg.get('min_size', 12),
+                        opacity=tcfg.get('opacity', 100),
+                        tracking=tcfg.get('tracking', 0))
+                if name == 'info' and shown('info'):
+                    style = job.slide_style or 'report'
+                    if style == 'saleskit':
+                        _add_saleskit_table(slide, info_table, L['info'], font_cfg)
+                    elif style == 'nelson':
+                        _add_nelson_table(slide, nelson_table, L['info'], font_cfg)
+                    else:
+                        _add_info_table(slide, info_rows, L['info'], font_cfg)
+                if name == 'channel' and shown('channel') and job.channel_enabled:
+                    ccfg = L['channel']
+                    tb = slide.shapes.add_textbox(
+                        Inches(ccfg['x']), Inches(ccfg['y']),
+                        Inches(ccfg['w']), Inches(ccfg.get('h', 0.5)))
+                    ch_txt = (_address_line(row) if (job.slide_style or 'report') == 'nelson'
+                              else channel_text(row, job.channel_template))
+                    _style_fit_textbox(
+                        tb, ch_txt,
+                        ccfg['w'], ccfg.get('h', 0.5), ccfg.get('size', 10),
+                        font_name=ccfg.get('font') or font_cfg.get('name', 'Arial'),
+                        bold=font_cfg.get('bold', True),
+                        italic=font_cfg.get('italic', False),
+                        rgb=_hex_rgb(ccfg.get('color') or
+                                     font_cfg.get('color') or '#000000'),
+                        align=ccfg.get('align', 'left'),
+                        max_lines=ccfg.get('max_lines', 2),
+                        min_size=ccfg.get('min_size', 8),
+                        opacity=ccfg.get('opacity', 100),
+                        tracking=ccfg.get('tracking', 0))
 
-            if shown('avatar') and avatar_path:
-                try:
-                    _place_avatar(slide, avatar_path, L['avatar'], temp_dir)
-                except Exception as e:
-                    log(f'Lỗi avatar {code}: {e}')
-
-            if shown('title'):
-                tcfg = L['title']
-                tx, ty, tw, thh = G.title_box(tcfg, job.slide_w)
-                tb = slide.shapes.add_textbox(Inches(tx), Inches(ty),
-                                              Inches(tw), Inches(thh))
-                _style_fit_textbox(
-                    tb, G.title_string(tcfg, name_val, k, K), tw, thh,
-                    tcfg.get('size', 23),
-                    font_name=tcfg.get('font') or font_cfg.get('name', 'Arial'),
-                    bold=font_cfg.get('bold', True),
-                    italic=font_cfg.get('italic', False),
-                    rgb=_hex_rgb(tcfg.get('color') or
-                                 font_cfg.get('color') or '#000000'),
-                    align=tcfg.get('align', 'left'),
-                    max_lines=tcfg.get('max_lines', 2),
-                    min_size=tcfg.get('min_size', 12),
-                    opacity=tcfg.get('opacity', 100),
-                    tracking=tcfg.get('tracking', 0))
-
-            if shown('info'):
-                style = job.slide_style or 'report'
-                if style == 'saleskit':
-                    _add_saleskit_table(slide, info_table, L['info'], font_cfg)
-                elif style == 'nelson':
-                    _add_nelson_table(slide, nelson_table, L['info'], font_cfg)
+            vars_ = None
+            for item in draw_order:
+                if item in extras:
+                    if vars_ is None:
+                        vars_ = D.slide_vars(row, code, k, K, photo_n, stt, job.qty_show)
+                    D.add_extra(slide, extras[item], vars_, temp_dir, log)
                 else:
-                    _add_info_table(slide, info_rows, L['info'], font_cfg)
-
-            if shown('channel') and job.channel_enabled:
-                ccfg = L['channel']
-                tb = slide.shapes.add_textbox(
-                    Inches(ccfg['x']), Inches(ccfg['y']),
-                    Inches(ccfg['w']), Inches(ccfg.get('h', 0.5)))
-                ch_txt = (_address_line(row) if (job.slide_style or 'report') == 'nelson'
-                          else channel_text(row, job.channel_template))
-                _style_fit_textbox(
-                    tb, ch_txt,
-                    ccfg['w'], ccfg.get('h', 0.5), ccfg.get('size', 10),
-                    font_name=ccfg.get('font') or font_cfg.get('name', 'Arial'),
-                    bold=font_cfg.get('bold', True),
-                    italic=font_cfg.get('italic', False),
-                    rgb=_hex_rgb(ccfg.get('color') or
-                                 font_cfg.get('color') or '#000000'),
-                    align=ccfg.get('align', 'left'),
-                    max_lines=ccfg.get('max_lines', 2),
-                    min_size=ccfg.get('min_size', 8),
-                    opacity=ccfg.get('opacity', 100),
-                    tracking=ccfg.get('tracking', 0))
+                    draw_fixed(item)
 
             done += 1
             if progress_cb:

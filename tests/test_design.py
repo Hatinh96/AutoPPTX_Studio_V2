@@ -1,0 +1,222 @@
+"""Thiết kế slide kiểu Canva: phần tử tự do, màu tự tương phản, AI chỉnh bằng lệnh, nhập mẫu PPTX."""
+import io
+import os
+import sys
+import tempfile
+import time
+import unittest
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from PIL import Image  # noqa: E402
+
+from autopptx2 import design as D  # noqa: E402
+import test_remote_mcp as T  # noqa: E402
+
+
+def png(w, h, color):
+    b = io.BytesIO()
+    Image.new('RGB', (w, h), color).save(b, 'PNG')
+    return b.getvalue()
+
+
+class DesignUnitTest(unittest.TestCase):
+    def test_clean_and_colors(self):
+        e = D.clean_extra({'type': 'text', 'text': 'Xin chào\x01', 'size': 999, 'color': 'trắng',
+                           'fill': 'abc', 'align': 'center', 'bogus': 1, 'id': 'title'})
+        self.assertEqual((e['size'], e['color'], e['fill'], e['align']), (200, '#FFFFFF', '#AABBCC', 'center'))
+        self.assertNotEqual(e['id'], 'title')                  # không trùng tên khối cố định
+        self.assertNotIn('bogus', e)
+        self.assertEqual(D.clean_extra({'type': 'text', 'color': 'auto'})['color'], 'auto')
+        with self.assertRaises(ValueError):
+            D.clean_extra({'type': 'rect', 'fill': 'auto'}, strict=True)
+        with self.assertRaises(ValueError):
+            D.clean_extra({'type': 'video'})
+        self.assertEqual(D.fill_vars('{ten_diem} · {tuan} · {la}', {'ten_diem': 'A', 'tuan': 'W48'}), 'A · W48 · {la}')
+
+    def test_apply_ops_and_describe(self):
+        from autopptx2 import pipeline as P
+        base = P.preset_template('Báo cáo')
+        p, notes = D.apply_ops(base, [
+            {'op': 'add', 'type': 'text', 'id': 'tag', 'text': 'BÁO CÁO {tuan}', 'w': 3, 'h': 0.5,
+             'position': 'top_right', 'fill': '#1774D2', 'color': 'auto'},
+            {'op': 'add', 'type': 'rect', 'w': 13.33, 'h': 0.2, 'position': 'bottom_center', 'fill': 'cam'},
+            {'op': 'update', 'id': 'title', 'color': 'auto', 'size': 30},
+            {'op': 'delete', 'id': 'avatar'},
+            {'op': 'order', 'id': 'tag', 'to': 'back'},
+        ], 13.33, 7.5)
+        lay = p['layout']
+        tag = next(e for e in lay['extras'] if e['id'] == 'tag')
+        self.assertEqual((tag['x'], tag['y']), (round(13.33 - 0.3 - 3, 3), 0.3))
+        self.assertEqual((lay['title']['color'], lay['title']['size']), ('auto', 30))
+        self.assertIs(p['opts']['visible']['avatar'], False)
+        self.assertEqual(lay['order'][0], 'tag')
+        self.assertEqual(len(notes), 4)
+        self.assertNotIn('extras', base['layout'])            # không sửa bản gốc
+        desc = D.describe(p, 13.33, 7.5)
+        self.assertIn('{ten_diem}', desc['variables'])
+        self.assertEqual({e['id'] for e in desc['elements'] if e['kind'] == 'extra'} >= {'tag'}, True)
+        with self.assertRaises(ValueError):
+            D.apply_ops(base, [{'op': 'update', 'id': 'khongco', 'size': 3}], 13.33, 7.5)
+        with self.assertRaises(ValueError):
+            D.apply_ops(base, [{'op': 'update', 'id': 'title', 'text': 'x'}], 13.33, 7.5)
+
+    def test_auto_contrast(self):
+        with tempfile.TemporaryDirectory() as td:
+            bg = os.path.join(td, 'bg.png')
+            im = Image.new('RGB', (1600, 900), (255, 255, 255))
+            im.paste((10, 10, 40), (0, 0, 1600, 200))           # dải tối phía trên
+            im.save(bg)
+            lay = {'title': {'x': .3, 'y': .2, 'w': 8, 'h': .8, 'color': 'auto', 'align': 'left'},
+                   'channel': {'x': .3, 'y': 6.8, 'w': 5, 'h': .4, 'color': 'auto'},
+                   'extras': [{'id': 'a', 'type': 'text', 'x': 1, 'y': 4, 'w': 2, 'h': 1, 'color': 'auto',
+                               'fill': '#000000'}]}
+            r = D.resolve_auto_colors(lay, bg, 13.33, 7.5)
+            self.assertEqual(r['title']['color'], D.AUTO_LIGHT)
+            self.assertEqual(r['channel']['color'], D.AUTO_DARK)
+            self.assertEqual(r['extras'][0]['color'], D.AUTO_LIGHT)   # theo màu nền của chính khung
+            self.assertEqual(lay['title']['color'], 'auto')
+            # chữ nằm trên dải màu tối (phần tử bên dưới) → chữ trắng dù ảnh nền chỗ đó sáng
+            lay2 = {'channel': {'x': .3, 'y': 7.0, 'w': 5, 'h': .4, 'color': 'auto'},
+                    'extras': [{'id': 'bar', 'type': 'rect', 'x': 0, 'y': 6.9, 'w': 13.33, 'h': .6, 'fill': '#14286E'}],
+                    'order': ['bar', 'channel']}
+            self.assertEqual(D.resolve_auto_colors(lay2, bg, 13.33, 7.5)['channel']['color'], D.AUTO_LIGHT)
+            lay2['order'] = ['channel', 'bar']                  # dải nằm TRÊN chữ thì không tính
+            self.assertEqual(D.resolve_auto_colors(lay2, bg, 13.33, 7.5)['channel']['color'], D.AUTO_DARK)
+
+    def test_import_pptx(self):
+        from pptx import Presentation
+        from pptx.util import Inches, Pt
+        from pptx.enum.shapes import MSO_SHAPE
+        from pptx.dml.color import RGBColor
+        prs = Presentation()
+        prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+        s = prs.slides.add_slide(prs.slide_layouts[6])
+        s.shapes.add_picture(io.BytesIO(png(160, 90, (30, 30, 30))), 0, 0, prs.slide_width, prs.slide_height)
+        s.shapes.add_picture(io.BytesIO(png(400, 300, (200, 0, 0))), Inches(.5), Inches(1.2), Inches(8), Inches(6))
+        s.shapes.add_picture(io.BytesIO(png(60, 30, (0, 0, 200))), Inches(11.5), Inches(.2), Inches(1.4), Inches(.7))
+        tb = s.shapes.add_textbox(Inches(.5), Inches(.2), Inches(6), Inches(.8))
+        tb.text_frame.text = 'Tiêu đề mẫu'
+        r = tb.text_frame.paragraphs[0].runs[0]
+        r.font.size, r.font.bold, r.font.color.rgb = Pt(28), True, RGBColor(0xFF, 0xCC, 0x00)
+        sh = s.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(9), Inches(2), Inches(3), Inches(1))
+        sh.fill.solid()
+        sh.fill.fore_color.rgb = RGBColor(0x17, 0x74, 0xD2)
+        buf = io.BytesIO()
+        prs.save(buf)
+        saved = []
+        res = D.import_pptx(buf.getvalue(), 1, lambda b, ext, hint: saved.append(hint) or f'users/1/{hint}.{ext}')
+        self.assertEqual(res['slide_size'], '16:9')
+        self.assertEqual(res['background'], 'users/1/nen.png')
+        self.assertAlmostEqual(res['image_box']['w'], 8.0, places=1)
+        kinds = sorted(e['type'] for e in res['extras'])
+        self.assertEqual(kinds, ['image', 'rect', 'text'])
+        t = next(e for e in res['extras'] if e['type'] == 'text')
+        self.assertEqual((t['text'], t['size'], t['bold'], t['color']), ('Tiêu đề mẫu', 28, True, '#FFCC00'))
+        self.assertEqual(next(e for e in res['extras'] if e['type'] == 'rect')['fill'], '#1774D2')
+
+
+class DesignServerTest(T.RemoteMcpTest):
+    """Web / AI thêm phần tử tự do → PPTX xuất ra có đúng chữ (đã thay biến), hình, logo, thứ tự lớp."""
+    test_discovery_and_unauthorized = test_oauth_tools_and_refresh = None
+    test_export_from_link_and_signed_download = None
+
+    def test_design_flow(self):
+        from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+        _, tok = self.full_connect()
+        at = tok['access_token']
+        # admin tải logo chung + đặt bộ nhận diện
+        st, _ = self.req('PUT', '/api/files/backgrounds/shared/logo/ga.png', self.admin, png(120, 60, (0, 0, 255)))
+        self.assertEqual(st, 200)
+        sess = self.login('agent@x.vn', 'agentpass1')
+        st, _ = self.req('PUT', '/api/admin/brand', sess, {'colors': ['#123456']})
+        self.assertEqual(st, 403)
+        st, b = self.req('PUT', '/api/admin/brand', self.admin, {'colors': ['#123456', 'cam', '#123456'],
+                                                                'fonts': ['Arial'], 'logos': ['shared/logo/ga.png']})
+        self.assertEqual(st, 200, b)
+        st, b = self.req('GET', '/api/brand', sess)
+        self.assertEqual((b['brand']['colors'], b['brand']['logos']), (['#123456', '#FF9900'], ['shared/logo/ga.png']))
+        st, _ = self.req('PUT', '/api/admin/brand', self.admin, {'logos': ['users/2/x.png']})
+        self.assertEqual(st, 400)
+        # AI thiết kế bằng lệnh
+        err, d = self.tool(at, 'autopptx_design', {'action': 'get'})
+        self.assertFalse(err, d)
+        self.assertEqual(d['slide']['w'], 13.33)
+        err, d = self.tool(at, 'autopptx_design', {'action': 'apply', 'ops': (
+            '[{"op":"add","type":"text","id":"tag","text":"Báo cáo {ma} · {stt}","position":"top_right",'
+            '"w":3,"h":0.5,"fill":"#1774D2","color":"auto","radius":30},'
+            '{"op":"add","type":"image","id":"logo","src":"shared/logo/ga.png","position":"top_left","w":1,"h":0.5},'
+            '{"op":"add","type":"line","id":"ke","w":12,"h":0.1,"position":"bottom_center","stroke":"#FF9900"},'
+            '{"op":"order","id":"ke","to":"back"}]')})
+        self.assertFalse(err, d)
+        self.assertEqual(len(d['done']), 3)
+        err, bad = self.tool(at, 'autopptx_design', {'action': 'apply', 'ops':
+                             '[{"op":"add","type":"image","src":"users/1/khongphai.png"}]'})
+        self.assertTrue(err)
+        err, out = self.tool(at, 'autopptx_export_from_link', {
+            'link': 'https://drive.google.com/drive/folders/abc', 'title': 'Thiết kế W48'})
+        self.assertFalse(err, out)
+        t0 = time.time()
+        while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+            err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+        self.assertEqual(out['state'], 'done', out)
+        url = next(f['download_url'] for f in out['files'] if f['name'].endswith('.pptx'))
+        st, b, _ = self.req('GET', url[len(self.base):], raw=True)
+        prs = Presentation(io.BytesIO(b))
+        found = None
+        for sl in prs.slides:
+            texts = [sh.text_frame.text for sh in sl.shapes if sh.has_text_frame]
+            if any(t.startswith('Báo cáo LNK01') for t in texts):
+                found = sl
+                break
+        self.assertIsNotNone(found, 'không thấy slide có chữ đã thay biến')
+        shapes = list(found.shapes)
+        tag = next(s for s in shapes if s.has_text_frame and s.text_frame.text.startswith('Báo cáo LNK01'))
+        self.assertEqual(str(tag.fill.fore_color.rgb), '1774D2')
+        self.assertEqual(str(tag.text_frame.paragraphs[0].runs[0].font.color.rgb), 'FFFFFF')   # auto trên nền xanh
+        pics = [s for s in shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        self.assertTrue(any(abs(p.left / 914400 - 0.3) < 0.05 and p.top / 914400 < 0.6 for p in pics), 'thiếu logo')
+        # đường kẻ được đưa xuống dưới cùng: là shape đầu tiên (không có ảnh nền)
+        self.assertEqual(str(shapes[0].fill.fore_color.rgb), 'FF9900')
+        # web nạp lại thiết kế của AI (full=1)
+        st, full = self.req('GET', '/api/me/agent-default?full=1', sess)
+        self.assertEqual({e['id'] for e in full['preset']['layout']['extras']}, {'tag', 'logo', 'ke'})
+        # mặc định chung không nhận logo riêng
+        lay = dict(full['preset']['layout'])
+        lay['extras'] = [{'type': 'image', 'src': 'users/2/x.png'}]
+        st, _ = self.req('PUT', '/api/admin/agent-default', self.admin, {'preset': {'layout': lay, 'opts': {}}})
+        self.assertEqual(st, 400)
+        err, d = self.tool(at, 'autopptx_design', {'action': 'reset'})
+        self.assertFalse([e for e in d['elements'] if e['kind'] == 'extra'])
+
+    def test_import_endpoint(self):
+        from pptx import Presentation
+        from pptx.util import Inches
+        prs = Presentation()
+        s = prs.slides.add_slide(prs.slide_layouts[6])
+        s.shapes.add_picture(io.BytesIO(png(64, 48, (20, 20, 20))), 0, 0, prs.slide_width, prs.slide_height)
+        s.shapes.add_picture(io.BytesIO(png(60, 30, (0, 0, 200))), Inches(8), Inches(.2), Inches(1.4), Inches(.7))
+        s.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text_frame.text = 'Mẫu 4:3'
+        buf = io.BytesIO()
+        prs.save(buf)
+        sess = self.login('agent@x.vn', 'agentpass1')
+        st, d = self.req('POST', '/api/design/import?slide=1&photo=0', sess, buf.getvalue(),
+                         {'Content-Type': 'application/octet-stream'})
+        self.assertEqual(st, 200, d)
+        self.assertEqual(d['slide_size'], '4:3')
+        self.assertTrue(d['background'].startswith('users/2/mau-nen-'))
+        logo = next(e for e in d['extras'] if e['type'] == 'image')
+        self.assertTrue(logo['src'].startswith('users/2/logo/'))
+        st, m = self.req('GET', '/api/manifest/backgrounds', sess)
+        self.assertIn(logo['src'], {f['path'] for f in m['files']})
+        st, d = self.req('POST', '/api/design/import', sess, b'not a zip')
+        self.assertEqual(st, 400)
+
+
+if __name__ == '__main__':
+    unittest.main()

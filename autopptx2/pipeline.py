@@ -240,6 +240,9 @@ def analyze(src, rels, preset=None):
             'channel': str(clean(row.get('Channel'))).strip(),
             'city': str(clean(row.get('City'))).strip(),
             'district': str(clean(row.get('District'))).strip(),
+            'ward': str(clean(row.get('Ward'))).strip(),
+            'address': _address_line(row) if row else '',
+            'screens': screen_qty(row, qty) if row else 0,
             'info_rows': [[l, str(v), bool(a)] for (l, v, a) in
                           build_info_rows(row, len(files) or sq or 1, qty)] if row else [],
             'info_table': build_info_table(row, sibs or [row], qty) if (row and style == 'saleskit') else None,

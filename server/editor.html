@@ -68,6 +68,19 @@ main#work{flex:1;min-width:0;display:flex;flex-direction:column;background:var(-
 #slide .el:hover{outline:1px dashed rgba(46,155,255,.6)}
 #slide .el.sel{outline:2px solid var(--guide)}
 #slide .el.locked{cursor:default}
+#slide .el.ex .ttext>span{display:block;width:100%}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.chips button{height:22px;padding:0 7px;border-radius:99px;border:1px solid var(--border);background:var(--input);color:var(--text);font-size:10.5px;cursor:pointer}
+.chips button:hover{border-color:var(--guide)}
+.shp{height:54px;border-radius:8px;border:1px solid var(--border);background:var(--panel);cursor:pointer;display:grid;place-items:center;color:var(--muted);font-size:10px;gap:2px;padding:4px}
+.shp:hover{border-color:var(--guide);color:var(--text)}
+.logo-t{aspect-ratio:3/2;border-radius:7px;border:1px solid var(--border);background:#fff center/contain no-repeat;cursor:pointer;position:relative}
+.logo-t:hover{border-color:var(--guide)}
+.logo-t i{position:absolute;right:3px;bottom:3px;font:600 9px/1 system-ui;font-style:normal;background:rgba(0,0,0,.6);color:#fff;border-radius:3px;padding:2px 4px}
+.al{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.al button{height:26px;border-radius:6px;border:1px solid var(--border);background:var(--input);cursor:pointer;color:var(--text);font-size:10px;white-space:nowrap;padding:0 2px;overflow:hidden}
+.al button:hover{border-color:var(--guide)}
+textarea.inp{height:auto;min-height:56px;padding:6px 8px;resize:vertical;font:inherit;line-height:1.35}
 .hd{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;background:#fff;border:2px solid var(--guide);z-index:5}
 .guide{position:absolute;background:#ff4fa3;z-index:4;pointer-events:none}
 .cell{position:absolute;overflow:hidden;background:#d9dde3}
@@ -171,6 +184,7 @@ table.info td{padding:0 2px;vertical-align:middle;overflow:hidden}
     <nav id="rail" aria-label="Bảng điều khiển">
       <button data-tab="nguon" class="on"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2 2h10v10H3z"/></svg>Nguồn</button>
       <button data-tab="mau"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M9 20V9"/></svg>Mẫu</button>
+      <button data-tab="tk"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1.5"/><circle cx="17" cy="7" r="4"/><path d="M3 21l4-7 4 7z"/><path d="M14 15h7v6h-7z"/></svg>Thiết kế</button>
       <button data-tab="dau"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18"/><path d="M8 2v4M16 2v4"/></svg>Dấu</button>
       <button data-tab="xuat"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Tuỳ chọn</button>
     </nav>
@@ -179,7 +193,7 @@ table.info td{padding:0 2px;vertical-align:middle;overflow:hidden}
       <div id="stage" tabindex="0" aria-label="Slide xem trước">
         <div id="slide"></div>
         <div id="empty"><div><b style="color:var(--text)">Chưa có ảnh</b> · thêm thư mục ảnh ở tab Nguồn để xem trước slide thật</div></div>
-        <div id="hint">Kéo để di chuyển · 8 tay nắm đổi cỡ (Shift giữ tỉ lệ) · Alt tắt hít · mũi tên nhích · Ctrl + lăn để zoom</div>
+        <div id="hint">Kéo để di chuyển · Shift + bấm chọn nhiều · Delete xoá · Ctrl+D nhân bản · [ ] đổi lớp · Alt tắt hít · Ctrl + lăn zoom</div>
       </div>
       <section id="strip" aria-label="Dải ảnh theo mã">
         <div style="display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted);flex-wrap:wrap">
@@ -204,6 +218,7 @@ table.info td{padding:0 2px;vertical-align:middle;overflow:hidden}
 <div id="toast"></div>
 <input type="file" id="dirInput" webkitdirectory multiple class="hidden">
 <input type="file" id="bgInput" accept=".png,.jpg,.jpeg,.webp" multiple class="hidden">
+<input type="file" id="logoInput" accept=".png,.jpg,.jpeg,.webp" multiple class="hidden">
 
 <script>
 'use strict';
@@ -274,6 +289,7 @@ function gridCells(area, n, ar, gap){
 }
 function slideWH(){ return SLIDE[S.opts.slide_size] || SLIDE['16:9']; }
 function elemBox(name){
+  if (!ELS.includes(name)){ const e = getEx(name); return e ? [e.x, e.y, e.w, e.h] : [0, 0, 0, 0]; }
   const c = S.layout[name], [sw] = slideWH();
   if (name === 'title' && c.full_width_on_slide !== false && ['center', 'right'].includes(c.align)) return [.35, c.y, sw - .7, c.h];
   if (name === 'avatar'){ const ar = c.ar || 4/3; return [c.x, c.y, c.w, c.w / ar]; }
@@ -296,7 +312,7 @@ function fitSize(text, wIn, hIn, size, minSize, maxLines, font, bold){
 // ═══════════════════════ trạng thái ═══════════════════════
 const S = {
   me: null, excel: null, fields: null, presets: [], presetId: '', presetName: '', base: null,
-  layout: null, opts: null, bg: '', bgs: [], sel: 'title', zoom: 0, idx: 0,
+  layout: null, opts: null, bg: '', bgs: [], sel: 'title', sels: ['title'], zoom: 0, idx: 0, clip: null,
   folders: [], files: new Map(), groups: [], ana: null, undo: [], redo: [], dirty: false,
   thumbs: new Map(), dims: new Map(), exif: new Map(), tab: 'nguon',
 };
@@ -454,12 +470,13 @@ async function enter(u){
   S.me = u; $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
   if (RL){ try { RL.destroy(); } catch(_){} RL = null; }
   $('#bAcc').textContent = (u.name || u.email).split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
-  await Promise.all([loadFields(), loadPresets(), loadBgs()]);
+  await Promise.all([loadFields(), loadPresets(), loadBgs(), loadBrand()]);
   pollTeam();
   const d = loadDraft();
   if (d && d.layout && d.opts){ S.presetId = d.presetId; S.presetName = d.presetName; S.layout = d.layout; S.opts = d.opts; S.bg = d.bg || ''; S.base = null;
     // bản nháp cũ (trước 05/11) tắt địa điểm mặc định → bật lại 1 lần như app
-    const fx = S.opts.fx; if (fx && !fx._loc_web_v1){ fx.stamp_location = true; fx._loc_web_v1 = true; } }
+    const fx = S.opts.fx; if (fx && !fx._loc_web_v1){ fx.stamp_location = true; fx._loc_web_v1 = true; }
+    S.sels = S.sel ? [S.sel] : []; }
   else await applyPreset(S.presets.find(p => p.id === 'builtin:Báo cáo')?.id || S.presets[0].id, true);
   renderAll(); fitZoom();
   if (u.must_change) setTimeout(changePw, 600);
@@ -639,6 +656,7 @@ function renderSlide(){
   const name = g ? g.name : 'Tên điểm', code = g ? g.code : 'MÃ RP';
   const files = curFiles(), K = g ? g.slides : 1;
   let html = '';
+  const parts = {};
   const box = n => { const [x, y, w, h] = elemBox(n); return `left:${px(x)};top:${px(y)};width:${px(w)};height:${px(h)}`; };
   const op = c => (c && c.opacity != null && c.opacity < 100) ? `opacity:${c.opacity / 100};` : '';
   // ảnh
@@ -653,23 +671,23 @@ function renderSlide(){
       const stamp = rel && st ? `<span class="stamp" style="font-size:${fh}px;color:${st === 'không EXIF' ? '#fca5a5' : fx.text_color};${pos.includes('right') ? 'right' : 'left'}:${fh * .5}px;${pos.includes('bottom') ? 'bottom' : 'top'}:${fh * .5}px;${fx.add_background ? 'background:rgba(0,0,0,.75);padding:' + fh * .25 + 'px ' + fh * .35 + 'px' : 'text-shadow:0 0 2px #000'}">${esc(st)}</span>` : '';
       return `<div class="cell" style="left:${px(x)};top:${px(y)};width:${px(w)};height:${px(h)};border-radius:${(a.radius || 0) / 100 * Math.min(w, h) * scale / 2}px;${fit === 'contain' ? 'background:transparent' : ''}">${url ? `<img src="${url}" alt="" style="object-fit:${fit}">` : (rel ? '' : `<span style="position:absolute;inset:0;display:grid;place-items:center;color:#5b6472;font-size:11px">Ảnh ${i + 1}</span>`)}${stamp}</div>`;
     }).join('');
-    html += `<div class="el ${vis.image ? '' : 'hid'}" data-el="image" style="${box('image')};${op(a)}">${inner}</div>`;
+    parts.image = `<div class="el ${vis.image ? '' : 'hid'}" data-el="image" style="${box('image')};${op(a)}">${inner}</div>`;
   }
   // avatar
   if (L.avatar){
     const a = L.avatar, src = g && g.avatar ? `api/files/avatars/${enc(g.avatar)}` : '';
-    html += `<div class="el ${vis.avatar ? '' : 'hid'}" data-el="avatar" style="${box('avatar')};${op(a)};border-radius:${(a.radius || 0) / 100 * a.w * scale / 2}px;overflow:hidden;background:${src ? 'transparent' : '#d9dde3'}">${src ? `<img src="${src}" alt="" style="width:100%;height:100%;object-fit:cover;display:block">` : `<span style="display:grid;place-items:center;height:100%;font-size:11px;color:#5b6472">${g ? 'Thiếu avatar' : 'Avatar'}</span>`}</div>`;
+    parts.avatar = `<div class="el ${vis.avatar ? '' : 'hid'}" data-el="avatar" style="${box('avatar')};${op(a)};border-radius:${(a.radius || 0) / 100 * a.w * scale / 2}px;overflow:hidden;background:${src ? 'transparent' : '#d9dde3'}">${src ? `<img src="${src}" alt="" style="width:100%;height:100%;object-fit:cover;display:block">` : `<span style="display:grid;place-items:center;height:100%;font-size:11px;color:#5b6472">${g ? 'Thiếu avatar' : 'Avatar'}</span>`}</div>`;
   }
   // tiêu đề
   if (L.title){
     const t = L.title, [, , tw, th] = elemBox('title'), fam = t.font || font.name || 'Arial';
     let s = t.show_counter ? `${name} (1/${K})` : name; if (t.upper !== false) s = s.toUpperCase();
     const size = fitSize(s, tw, th, t.size || 23, t.min_size || 12, t.max_lines || 2, fam, font.bold !== false);
-    html += `<div class="el ${vis.title ? '' : 'hid'}" data-el="title" style="${box('title')};${op(t)}"><div class="ttext" style="justify-content:${{left: 'flex-start', center: 'center', right: 'flex-end'}[t.align || 'left']};text-align:${t.align || 'left'};font-family:'${fam}',Arial;font-size:${size * scale / 72}px;font-weight:${font.bold !== false ? 700 : 400};font-style:${font.italic ? 'italic' : 'normal'};color:${t.color || font.color || '#000'};letter-spacing:${(t.tracking || 0) / 100}em">${esc(s)}</div></div>`;
+    parts.title = `<div class="el ${vis.title ? '' : 'hid'}" data-el="title" style="${box('title')};${op(t)}"><div class="ttext" style="justify-content:${{left: 'flex-start', center: 'center', right: 'flex-end'}[t.align || 'left']};text-align:${t.align || 'left'};font-family:'${fam}',Arial;font-size:${size * scale / 72}px;font-weight:${font.bold !== false ? 700 : 400};font-style:${font.italic ? 'italic' : 'normal'};color:${ac(t.color || font.color, elemBox('title'), '', 'title') || '#000'};letter-spacing:${(t.tracking || 0) / 100}em">${esc(s)}</div></div>`;
   }
   // bảng thông tin
   if (L.info){
-    const c = L.info, fam = c.font || font.name || 'Arial', sz = (c.size || 12) * scale / 72, acc = c.accent_color || '#2563eb', vc = font.color || '#0f172a';
+    const c = L.info, fam = c.font || font.name || 'Arial', sz = (c.size || 12) * scale / 72, acc = c.accent_color || '#2563eb', vc = ac(font.color, elemBox('info'), '', 'info') || '#0f172a';
     let inner = '';
     const style = S.opts.slide_style;
     if (style === 'saleskit'){
@@ -689,22 +707,26 @@ function renderSlide(){
       const rows = (g && g.info_rows && g.info_rows.length) ? g.info_rows : [['Address', '[Địa chỉ]', false], ['District', '[Quận]', false], ['Quantity', '—', false], ['Traffic / day', '—', true], ['Traffic / week', '—', true]];
       inner = `<table class="info" style="font-family:'${fam}',Arial;color:${vc}">${rows.map(([l, v, a]) => `<tr style="height:${a ? 1.35 : 1}fr"><td style="width:42%;font-size:${sz * .85}px;font-weight:400;color:${lighten(vc, .45)}">${esc(l)}</td><td style="text-align:right;font-weight:700;font-size:${sz * (a ? 1.5 : 1)}px;color:${a ? acc : vc}">${esc(v)}</td></tr>`).join('')}</table>`;
     }
-    html += `<div class="el ${vis.info ? '' : 'hid'}" data-el="info" style="${box('info')};${op(c)}">${inner}</div>`;
+    parts.info = `<div class="el ${vis.info ? '' : 'hid'}" data-el="info" style="${box('info')};${op(c)}">${inner}</div>`;
   }
   // kênh
   if (L.channel){
     const c = L.channel, [, , cw, ch] = elemBox('channel'), fam = c.font || font.name || 'Arial';
     const s = g ? g.channel_text : (S.opts.channel_template || '').replace('{channel}', 'Kênh');
     const size = fitSize(s, cw, ch, c.size || 10, c.min_size || 8, c.max_lines || 2, fam, font.bold !== false);
-    html += `<div class="el ${vis.channel && S.opts.channel_enabled !== false ? '' : 'hid'}" data-el="channel" style="${box('channel')};${op(c)}"><div class="ttext" style="justify-content:${{left: 'flex-start', center: 'center', right: 'flex-end'}[c.align || 'left']};text-align:${c.align || 'left'};font-family:'${fam}',Arial;font-size:${size * scale / 72}px;font-weight:${font.bold !== false ? 700 : 400};color:${c.color || font.color || '#000'}">${esc(s)}</div></div>`;
+    parts.channel = `<div class="el ${vis.channel && S.opts.channel_enabled !== false ? '' : 'hid'}" data-el="channel" style="${box('channel')};${op(c)}"><div class="ttext" style="justify-content:${{left: 'flex-start', center: 'center', right: 'flex-end'}[c.align || 'left']};text-align:${c.align || 'left'};font-family:'${fam}',Arial;font-size:${size * scale / 72}px;font-weight:${font.bold !== false ? 700 : 400};color:${ac(c.color || font.color, elemBox('channel'), '', 'channel') || '#000'}">${esc(s)}</div></div>`;
   }
+  const pv = previewVars();
+  for (const e of L.extras || []) parts[e.id] = exHtml(e, pv);
+  html = drawOrder().map(id => parts[id] || '').join('');
   el.innerHTML = html;
   drawSelection();
 }
 function drawSelection(){
   const el = $('#slide'); el.querySelectorAll('.hd,.guide').forEach(x => x.remove());
-  el.querySelectorAll('.el').forEach(x => x.classList.toggle('sel', x.dataset.el === S.sel));
-  if (!S.sel || !S.layout[S.sel] || !S.opts.visible[S.sel]) return;
+  const ids = selIds();
+  el.querySelectorAll('.el').forEach(x => x.classList.toggle('sel', ids.includes(x.dataset.el)));
+  if (ids.length !== 1 || !S.sel || !getEl(S.sel) || !elShown(S.sel) || (getEl(S.sel).locked)) return;
   const [x, y, w, h] = elemBox(S.sel);
   for (const [k, fx, fy] of HANDLES){ const d = document.createElement('div'); d.className = 'hd'; d.dataset.h = k; d.style.left = px(x + w * fx); d.style.top = px(y + h * fy); d.style.cursor = CURSORS[k]; el.appendChild(d); }
 }
@@ -721,17 +743,22 @@ function guides(xs, ys){
 }
 function snapLines(except){
   const [sw, sh] = slideWH(), xs = [0, sw / 2, sw], ys = [0, sh / 2, sh];
-  for (const n of ELS){ if (n === except || !S.layout[n] || !S.opts.visible[n]) continue; const [x, y, w, h] = elemBox(n); xs.push(x, x + w / 2, x + w); ys.push(y, y + h / 2, y + h); }
+  const skip = new Set([].concat(except || []));
+  for (const n of drawOrder()){ if (skip.has(n) || !getEl(n) || !elShown(n)) continue; const [x, y, w, h] = elemBox(n); xs.push(x, x + w / 2, x + w); ys.push(y, y + h / 2, y + h); }
   return [xs, ys];
 }
 function snapVal(cands, lines, tol){ let best = null; for (const c of cands) for (const l of lines){ const d = l - c; if (Math.abs(d) <= tol && (!best || Math.abs(d) < Math.abs(best[0]))) best = [d, l]; } return best; }
 $('#slide').addEventListener('pointerdown', e => {
   const hd = e.target.closest('.hd'), elx = e.target.closest('.el');
-  if (!hd && !elx){ S.sel = null; drawSelection(); renderInsp(); return; }
+  if (!hd && !elx){ setSel(null); drawSelection(); renderInsp(); return; }
   const name = hd ? S.sel : elx.dataset.el;
-  if (S.sel !== name){ S.sel = name; drawSelection(); renderInsp(); }
-  const c = S.layout[name], [x, y, w, h] = elemBox(name);
-  drag = {name, mode: hd ? hd.dataset.h : 'move', sx: e.clientX, sy: e.clientY, box: [x, y, w, h], before: snapshot(), moved: false, ar: w / h};
+  if (!hd && (e.shiftKey || e.ctrlKey || e.metaKey)){ setSel(name, true); drawSelection(); renderInsp(); return; }
+  if (!selIds().includes(name)){ setSel(name); drawSelection(); renderInsp(); }
+  else if (S.sel !== name){ S.sel = name; renderInsp(); }
+  const c = getEl(name), [x, y, w, h] = elemBox(name);
+  if (!c || c.locked){ e.preventDefault(); return; }
+  const group = hd ? [] : selIds().filter(id => id !== name && !getEl(id).locked).map(id => [id, ...elemBox(id)]);
+  drag = {name, mode: hd ? hd.dataset.h : 'move', sx: e.clientX, sy: e.clientY, box: [x, y, w, h], before: snapshot(), moved: false, ar: w / h, group};
   $('#slide').setPointerCapture(e.pointerId); e.preventDefault();
 });
 $('#slide').addEventListener('pointermove', e => {
@@ -739,7 +766,7 @@ $('#slide').addEventListener('pointermove', e => {
   const dx = (e.clientX - drag.sx) / scale, dy = (e.clientY - drag.sy) / scale;
   if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 2 / scale) return;
   drag.moved = true;
-  const c = S.layout[drag.name], [bx, by, bw, bh] = drag.box, [sw, sh] = slideWH();
+  const c = getEl(drag.name), [bx, by, bw, bh] = drag.box, [sw, sh] = slideWH();
   let x = bx, y = by, w = bw, h = bh, m = drag.mode;
   if (m === 'move'){ x = bx + dx; y = by + dy; }
   else {
@@ -751,7 +778,7 @@ $('#slide').addEventListener('pointermove', e => {
   }
   const gx = [], gy = [];
   if ($('#cSnap').checked && !e.altKey){
-    const tol = 7 / scale, [xs, ys] = snapLines(drag.name);
+    const tol = 7 / scale, [xs, ys] = snapLines([drag.name, ...drag.group.map(g => g[0])]);
     if (m === 'move'){ const sx = snapVal([x, x + w / 2, x + w], xs, tol); if (sx){ x += sx[0]; gx.push(sx[1]); } const sy = snapVal([y, y + h / 2, y + h], ys, tol); if (sy){ y += sy[0]; gy.push(sy[1]); } }
     else {
       if (m.includes('e')){ const s = snapVal([x + w], xs, tol); if (s){ w += s[0]; gx.push(s[1]); } }
@@ -763,6 +790,7 @@ $('#slide').addEventListener('pointermove', e => {
   x = clamp(x, -w + .2, sw - .2); y = clamp(y, -h + .2, sh - .2);
   if (drag.name === 'title' && c.full_width_on_slide !== false && ['center', 'right'].includes(c.align) && (m === 'move' ? Math.abs(dx) > .05 : /[ew]/.test(m))) c.full_width_on_slide = false;
   c.x = r2(x); c.y = r2(y); c.w = r2(w); if (drag.name !== 'avatar') c.h = r2(h);
+  if (m === 'move') for (const [id, gx0, gy0] of drag.group){ const o = getEl(id); o.x = r2(gx0 + x - bx); o.y = r2(gy0 + y - by); if (id === 'title' && Math.abs(x - bx) > .05) o.full_width_on_slide = false; }
   renderSlide(); guides(gx, gy); renderInspPos();
 });
 $('#slide').addEventListener('pointerup', () => {
@@ -777,9 +805,15 @@ window.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && k === 'z'){ e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if ((e.ctrlKey || e.metaKey) && k === 'y'){ e.preventDefault(); redo(); return; }
   if (k === 'pageup' || k === 'pagedown'){ e.preventDefault(); go(k === 'pageup' ? -1 : 1); return; }
-  if (!S.sel || !S.layout[S.sel]) return;
+  if ((e.ctrlKey || e.metaKey) && k === 'v' && S.clip){ e.preventDefault(); pasteClip(); return; }
+  if (!S.sel || !getEl(S.sel)) return;
+  if (k === 'escape'){ setSel(null); drawSelection(); renderInsp(); return; }
+  if (k === 'delete' || k === 'backspace'){ e.preventDefault(); delSel(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 'd'){ e.preventDefault(); dupSel(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 'c'){ const ex = selIds().filter(id => !isFixed(id)).map(id => deep(getEx(id))); if (ex.length){ S.clip = ex; toast(`Đã chép ${ex.length} phần tử.`); } return; }
+  if (k === ']' || k === '['){ e.preventDefault(); moveLayer(S.sel, k === ']' ? (e.ctrlKey || e.metaKey ? 'front' : 'up') : (e.ctrlKey || e.metaKey ? 'back' : 'down')); return; }
   const st = e.shiftKey ? .2 : .02, mv = {arrowleft: [-st, 0], arrowright: [st, 0], arrowup: [0, -st], arrowdown: [0, st]}[k];
-  if (mv){ e.preventDefault(); pushUndo(); const c = S.layout[S.sel]; c.x = r2(c.x + mv[0]); c.y = r2(c.y + mv[1]); renderSlide(); renderInspPos(); saveDraft(); }
+  if (mv){ e.preventDefault(); pushUndo(); for (const id of selIds()){ const c = getEl(id); if (c.locked) continue; c.x = r2(c.x + mv[0]); c.y = r2(c.y + mv[1]); if (id === 'title' && mv[0]) c.full_width_on_slide = false; } renderSlide(); renderInspPos(); saveDraft(); }
 });
 window.addEventListener('resize', () => { if (S.layout) renderSlide(); });
 
@@ -848,9 +882,9 @@ function renderSide(){
       <div class="tiny muted" id="aiDefInfo" style="margin-top:-4px">${aiDefText()}</div>
       ${S.presets.find(p => p.id === S.presetId && p.kind === 'mine') ? `<button class="btn danger sm" id="bDelP">Xoá mẫu «${esc(S.presetName)}»</button>` : ''}
       <div style="height:1px;background:var(--border)"></div>
-      <div style="display:flex;justify-content:space-between;align-items:center"><h2>Ảnh nền</h2><span class="small muted">${S.bgs.filter(b => b.path.startsWith('shared/')).length} chung · ${S.bgs.filter(b => !b.path.startsWith('shared/')).length} của tôi</span></div>
+      <div style="display:flex;justify-content:space-between;align-items:center"><h2>Ảnh nền</h2><span class="small muted">${bgList().filter(b => b.path.startsWith('shared/')).length} chung · ${bgList().filter(b => !b.path.startsWith('shared/')).length} của tôi</span></div>
       <div class="g2"><button class="pick ${S.bg ? '' : 'on'}" data-bg=""><span class="pv"></span><span class="tiny">Nền trắng</span></button>
-        ${S.bgs.map(b => `<button class="pick ${S.bg === b.path ? 'on' : ''}" data-bg="${esc(b.path)}"><span class="pv" style="background-image:url('api/files/backgrounds/${enc(b.path)}')"></span><span class="tiny" style="display:flex;width:100%;justify-content:space-between"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.path.split('/').pop())}</span><span class="${b.path.startsWith('shared/') ? 'muted' : ''}" style="${b.path.startsWith('shared/') ? '' : 'color:var(--sel-t)'}">${b.path.startsWith('shared/') ? 'chung' : 'của tôi'}</span></span></button>`).join('')}</div>
+        ${bgList().map(b => `<button class="pick ${S.bg === b.path ? 'on' : ''}" data-bg="${esc(b.path)}"><span class="pv" style="background-image:url('api/files/backgrounds/${enc(b.path)}')"></span><span class="tiny" style="display:flex;width:100%;justify-content:space-between"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.path.split('/').pop())}</span><span class="${b.path.startsWith('shared/') ? 'muted' : ''}" style="${b.path.startsWith('shared/') ? '' : 'color:var(--sel-t)'}">${b.path.startsWith('shared/') ? 'chung' : 'của tôi'}</span></span></button>`).join('')}</div>
       <button class="btn" id="bUpBg" style="justify-content:center">Tải ảnh nền của tôi lên…</button>
       ${bgDeletable().length ? `<button class="btn danger sm" id="bMgBg" style="justify-content:center">Xoá ảnh nền… (${bgDeletable().length})</button>` : ''}`;
     s.querySelectorAll('[data-preset]').forEach(b => b.onclick = async () => {
@@ -876,6 +910,9 @@ function renderSide(){
     if ($('#bDelP')) $('#bDelP').onclick = async () => { if (!(await modal('Xoá mẫu', `Xoá mẫu «${esc(S.presetName)}» khỏi máy chủ?`, [['Huỷ', 'btn', false], ['Xoá', 'btn danger', true]]))) return; await api('/presets/' + S.presetId, {method: 'DELETE'}); await loadPresets(); renderHeader(); renderSide(); toast('Đã xoá mẫu.'); };
     $('#bUpBg').onclick = () => $('#bgInput').click();
     if ($('#bMgBg')) $('#bMgBg').onclick = bgManageDlg;
+  } else if (S.tab === 'tk'){
+    renderDesignTab(s);
+    return;
   } else if (S.tab === 'dau'){
     const fx = S.opts.fx;
     s.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between"><h2>Đóng dấu lên ảnh</h2><label class="c small"><input type="checkbox" data-fx="use_timestamp" ${fx.use_timestamp ? 'checked' : ''}> Bật</label></div>
@@ -985,9 +1022,11 @@ async function savePresetDlg(){
 function renderInsp(){
   const p = $('#insp');
   if (!S.layout){ p.innerHTML = ''; return; }
-  const n = S.sel, c = n ? S.layout[n] : null, font = S.layout.font || {};
-  const layers = `<div class="card" style="gap:2px"><div class="small muted" style="margin-bottom:4px">Phần tử trên slide</div>${ELS.filter(e => S.layout[e]).map(e => `<div class="layer ${e === n ? 'on' : ''}" data-layer="${e}"><span style="flex:1">${EL_LABEL[e]}</span><label class="c tiny muted"><input type="checkbox" data-vis="${e}" ${S.opts.visible[e] ? 'checked' : ''}> hiện</label></div>`).join('')}</div>`;
-  if (!c){ p.innerHTML = `<h2>Slide</h2><p class="small muted" style="margin:0">Bấm một phần tử trên slide để chỉnh font, màu, vị trí.</p>${layers}`; bindInsp(); return; }
+  const n = S.sel && getEl(S.sel) ? S.sel : null, c = n && isFixed(n) ? S.layout[n] : null, font = S.layout.font || {};
+  const layers = layersHtml(), sels = selIds();
+  if (sels.length > 1){ p.innerHTML = `<h2>Đã chọn ${sels.length} phần tử</h2>${alignHtml(sels.length)}<p class="tiny muted" style="margin:0">Kéo một phần tử để di chuyển cả nhóm. Shift + bấm để bỏ bớt.</p><div style="display:flex;gap:6px"><button class="btn sm" data-act="dup">Nhân bản</button><button class="btn sm danger" data-act="del">Xoá</button></div>${layers}`; bindInsp(); return; }
+  if (n && !isFixed(n)){ p.innerHTML = exInspHtml(getEx(n)) + layers; bindInsp(); return; }
+  if (!c){ p.innerHTML = `<h2>Slide</h2><p class="small muted" style="margin:0">Bấm một phần tử trên slide để chỉnh font, màu, vị trí. Thêm chữ, hình, logo ở tab <b>Thiết kế</b>.</p>${layers}`; bindInsp(); return; }
   const textEl = ['title', 'channel'].includes(n), info = n === 'info';
   let h = `<div style="display:flex;align-items:center;justify-content:space-between"><h2>${EL_LABEL[n]}</h2><span class="tiny muted">đang chọn</span></div>`;
   if (textEl || info){
@@ -998,10 +1037,10 @@ function renderInsp(){
       <button class="btn icon" data-font="italic" aria-pressed="${!!font.italic}" style="${font.italic ? 'border-color:#2e9bff;background:var(--sel)' : ''};font-style:italic" aria-label="Nghiêng">I</button></div>`;
     if (textEl) h += `<div class="seg" style="align-self:flex-start">${['left', 'center', 'right'].map(a => `<button data-c-align="${a}" class="${(c.align || 'left') === a ? 'on' : ''}">${{left: 'Trái', center: 'Giữa', right: 'Phải'}[a]}</button>`).join('')}</div>`;
     if (info){
-      h += colorRow('Màu chữ (giá trị; nhãn tự nhạt hơn)', font.color || '#000000', 'font.color');
+      h += colorRow('Màu chữ (giá trị; nhãn tự nhạt hơn)', font.color || '#000000', 'font.color', {auto: true});
       h += colorRow('Màu nhấn (số traffic, tiêu đề cột)', c.accent_color || '#2563EB', 'accent_color');
       h += `<p class="tiny muted" style="margin:0">Màu chữ là màu chữ chung của mẫu (giống nút màu chữ thân trên app): tiêu đề và dòng kênh chưa đặt màu riêng cũng đổi theo.</p>`;
-    } else h += colorRow('Màu chữ', c.color || font.color || '#000000', 'color');
+    } else h += colorRow('Màu chữ', c.color || font.color || '#000000', 'color', {auto: true});
     if (n === 'title') h += `<label class="c"><input type="checkbox" data-c="upper" ${c.upper !== false ? 'checked' : ''}> VIẾT HOA</label><label class="c"><input type="checkbox" data-c="full_width_on_slide" ${c.full_width_on_slide !== false ? 'checked' : ''}> Căn theo cả bề ngang slide</label><label class="c"><input type="checkbox" data-c="show_counter" ${c.show_counter ? 'checked' : ''}> Thêm (1/2) khi nhiều slide</label>`;
     h += `<label class="f">Độ đậm nhạt: ${c.opacity ?? 100}%<input type="range" min="10" max="100" step="5" value="${c.opacity ?? 100}" data-c="opacity" data-num="1"></label></div>`;
   }
@@ -1011,22 +1050,30 @@ function renderInsp(){
     <p class="tiny muted" style="margin:0">Ảnh dọc luôn để vừa khung (không cắt đầu chân), giống app.</p></div>`;
   if (n === 'avatar') h += `<div class="card"><label class="f">Tỉ lệ<select class="inp" data-c="ar" data-num="1">${opt(4/3, c.ar, '4:3')}${opt(1, c.ar, '1:1')}${opt(16/9, c.ar, '16:9')}${opt(3/4, c.ar, '3:4')}</select></label>
     <label class="f">Bo góc: ${c.radius || 0}%<input type="range" min="0" max="100" step="5" value="${c.radius || 0}" data-c="radius" data-num="1"></label></div>`;
+  h += alignHtml(1);
   const [x, y, w, hh] = elemBox(n);
   h += `<div class="card g2" id="posCard" style="display:grid">${[['x', 'X (inch)', x], ['y', 'Y (inch)', y], ['w', 'Rộng', w], ['h', n === 'avatar' ? 'Cao (theo tỉ lệ)' : 'Cao', hh]].map(([k, l, v]) => `<label class="f">${l}<input class="inp" type="number" step="0.01" data-pos="${k}" value="${r2(v)}" ${k === 'h' && n === 'avatar' ? 'disabled' : ''}></label>`).join('')}</div>`;
   p.innerHTML = h + layers;
   bindInsp();
 }
-function colorRow(label, cur, ck){
-  cur = String(cur || '').toUpperCase();
-  return `<div style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--muted)">${label}<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${COLORS.map(col => `<button class="sw ${cur === col ? 'on' : ''}" data-col="${col}" data-ck="${ck}" style="background:${col}" aria-label="Màu ${col}"></button>`).join('')}<input type="color" value="${/^#[0-9A-F]{6}$/.test(cur) ? cur.toLowerCase() : '#000000'}" data-cpick="${ck}" style="width:30px;height:26px;border:0;background:none;cursor:pointer" aria-label="Chọn màu khác"><span class="tiny">${esc(cur)}</span></div></div>`;
+function colorRow(label, cur, ck, o = {}){
+  const raw = String(cur || ''), auto = raw.toLowerCase() === 'auto'; cur = raw.toUpperCase();
+  const cols = [...new Set([...(BRAND.colors || []), ...COLORS].map(x => String(x).toUpperCase()))].slice(0, 14);
+  return `<div style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--muted)">${label}<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${o.auto ? `<button class="btn sm ${auto ? 'pri' : ''}" data-col="auto" data-ck="${ck}" title="Tự chọn đen / trắng cho dễ đọc trên nền">Tự động</button>` : ''}${o.none ? `<button class="sw ${!raw ? 'on' : ''}" data-col="" data-ck="${ck}" title="Không màu" aria-label="Không màu" style="background:linear-gradient(135deg,#fff 44%,#e11d48 44% 56%,#fff 56%)"></button>` : ''}${cols.map(col => `<button class="sw ${cur === col ? 'on' : ''}" data-col="${col}" data-ck="${ck}" style="background:${col}" aria-label="Màu ${col}"></button>`).join('')}<input type="color" value="${/^#[0-9A-F]{6}$/.test(cur) ? cur.toLowerCase() : '#000000'}" data-cpick="${ck}" style="width:30px;height:26px;border:0;background:none;cursor:pointer" aria-label="Chọn màu khác"><span class="tiny">${auto ? 'tự theo nền' : esc(cur || 'không màu')}</span></div></div>`;
 }
 function lighten(hex, k){ const m = /^#?([0-9a-f]{6})$/i.exec(hex || ''); if (!m) return hex; const n = parseInt(m[1], 16), f = v => Math.round(v + (255 - v) * k); return `rgb(${f(n >> 16)},${f((n >> 8) & 255)},${f(n & 255)})`; }
-function renderInspPos(){ const c = $('#posCard'); if (!c || !S.sel) return; const [x, y, w, h] = elemBox(S.sel); const v = {x, y, w, h}; c.querySelectorAll('[data-pos]').forEach(i => { if (document.activeElement !== i) i.value = r2(v[i.dataset.pos]); }); }
+function renderInspPos(){ const c = $('#posCard'); if (!c || !S.sel || !getEl(S.sel)) return; const [x, y, w, h] = elemBox(S.sel); const v = {x, y, w, h}; c.querySelectorAll('[data-pos]').forEach(i => { if (document.activeElement !== i) i.value = r2(v[i.dataset.pos]); }); }
 function bindInsp(){
-  const p = $('#insp'), c = S.sel ? S.layout[S.sel] : null;
-  p.querySelectorAll('[data-layer]').forEach(d => d.onclick = e => { if (e.target.closest('label')) return; S.sel = d.dataset.layer; drawSelection(); renderInsp(); });
-  p.querySelectorAll('[data-vis]').forEach(i => i.onchange = () => { pushUndo(); S.opts.visible[i.dataset.vis] = i.checked; saveDraft(); renderSlide(); renderInsp(); if (i.dataset.vis === 'avatar') reanalyze(); });
+  const p = $('#insp'), c = S.sel ? getEl(S.sel) : null;
+  p.querySelectorAll('[data-layer]').forEach(d => d.onclick = e => { if (e.target.closest('label,button')) return; setSel(d.dataset.layer, e.shiftKey || e.ctrlKey || e.metaKey); drawSelection(); renderInsp(); });
+  p.querySelectorAll('[data-vis]').forEach(i => i.onchange = () => { pushUndo(); const id = i.dataset.vis; if (isFixed(id)) S.opts.visible[id] = i.checked; else getEx(id).hidden = !i.checked; saveDraft(); renderSlide(); renderInsp(); if (id === 'avatar') reanalyze(); });
+  p.querySelectorAll('[data-up]').forEach(b => b.onclick = () => moveLayer(b.dataset.up, 'up'));
+  p.querySelectorAll('[data-down]').forEach(b => b.onclick = () => moveLayer(b.dataset.down, 'down'));
+  p.querySelectorAll('[data-al]').forEach(b => b.onclick = () => alignSel(b.dataset.al));
+  p.querySelectorAll('[data-act]').forEach(b => b.onclick = () => ({dup: dupSel, del: delSel, lock: () => { pushUndo(); for (const id of selIds()) if (!isFixed(id)) getEx(id).locked = !getEx(id).locked; saveDraft(); renderSlide(); renderInsp(); },
+    front: () => moveLayer(S.sel, 'front'), back: () => moveLayer(S.sel, 'back'), pick: () => pickImage(src => { pushUndo(); getEx(S.sel).src = src; saveDraft(); renderSlide(); renderInsp(); })})[b.dataset.act]());
   if (!c) return;
+  bindExInsp(p, c);
   p.querySelectorAll('[data-c]').forEach(i => i.addEventListener(i.type === 'range' ? 'input' : 'change', () => {
     if (i.type !== 'range' || !i._u){ pushUndo(); i._u = true; }
     c[i.dataset.c] = i.type === 'checkbox' ? i.checked : (i.dataset.num ? +i.value : i.value);
@@ -1037,7 +1084,390 @@ function bindInsp(){
   p.querySelectorAll('[data-col]').forEach(b => b.onclick = () => setCol(b.dataset.ck, b.dataset.col));
   p.querySelectorAll('[data-cpick]').forEach(i => i.onchange = () => setCol(i.dataset.cpick, i.value.toUpperCase()));
   p.querySelectorAll('[data-font]').forEach(b => b.onclick = () => { pushUndo(); const f = S.layout.font = S.layout.font || {}; const k = b.dataset.font; f[k] = k === 'bold' ? f.bold === false : !f[k]; saveDraft(); renderSlide(); renderInsp(); });
-  p.querySelectorAll('[data-pos]').forEach(i => i.onchange = () => { pushUndo(); const k = i.dataset.pos, v = +i.value; if (S.sel === 'title' && (k === 'x' || k === 'w')) c.full_width_on_slide = false; c[k] = r2(v); saveDraft(); renderSlide(); renderInspPos(); });
+  p.querySelectorAll('[data-pos]').forEach(i => i.onchange = () => { pushUndo(); const k = i.dataset.pos, v = +i.value; if (S.sel === 'title' && (k === 'x' || k === 'w')) c.full_width_on_slide = false; c[k] = r2(k === 'w' || k === 'h' ? Math.max(.02, v) : v); saveDraft(); renderSlide(); renderInspPos(); });
+}
+
+// ═══════════════════════ thiết kế tự do (kiểu Canva) ═══════════════════════
+const EX_LABEL = {text: 'Chữ', rect: 'Hình chữ nhật', ellipse: 'Hình tròn', line: 'Đường kẻ', image: 'Ảnh / logo'};
+const VARS = [['ten_diem', 'Tên điểm'], ['ma', 'Mã'], ['dia_chi', 'Địa chỉ'], ['phuong', 'Phường'], ['quan', 'Quận'], ['tinh', 'Tỉnh'], ['kenh', 'Kênh'],
+  ['so_anh', 'Số ảnh'], ['so_man', 'Số màn'], ['stt', 'STT'], ['trang', 'Trang'], ['tong_trang', 'Tổng trang'], ['ngay', 'Ngày xuất'], ['thang', 'Tháng'], ['nam', 'Năm'], ['tuan', 'Tuần']];
+const EX_DEF = {
+  text: {text: 'Văn bản', font: '', size: 20, min_size: 8, max_lines: 3, autofit: true, color: '#000000', bold: false, italic: false, underline: false, upper: false,
+    align: 'left', valign: 'middle', line: 1.15, tracking: 0, fill: '', stroke: '', stroke_w: 0, radius: 0, shadow: false, pad: .06},
+  rect: {fill: '#1774D2', stroke: '', stroke_w: 0, radius: 0, shadow: false},
+  ellipse: {fill: '#1774D2', stroke: '', stroke_w: 0, shadow: false},
+  line: {stroke: '#111827', stroke_w: 2},
+  image: {src: '', fit: 'contain', radius: 0, shadow: false, stroke: '', stroke_w: 0},
+};
+let BRAND = {colors: [], fonts: [], logos: []};
+async function loadBrand(){ try { BRAND = (await api('/brand')).brand; } catch(e){} }
+const isFixed = id => ELS.includes(id);
+const getEx = id => ((S.layout && S.layout.extras) || []).find(e => e.id === id) || null;
+const getEl = id => (!id || !S.layout) ? null : isFixed(id) ? (S.layout[id] || null) : getEx(id);
+const brandCol = (i = 0) => (BRAND.colors && BRAND.colors[i]) || ['#1774D2', '#E8B83C', '#1B2430'][i] || '#1774D2';
+function elLabel(id){
+  if (isFixed(id)) return EL_LABEL[id];
+  const e = getEx(id); if (!e) return id;
+  return e.name || (e.type === 'text' ? '“' + String(e.text || '').replace(/\s+/g, ' ').slice(0, 22) + '”' : e.type === 'image' ? 'Ảnh ' + String(e.src || '').split('/').pop() : EX_LABEL[e.type]);
+}
+const elShown = id => isFixed(id) ? (!!S.opts.visible[id] && (id !== 'channel' || S.opts.channel_enabled !== false)) : !(getEx(id) || {}).hidden;
+const newId = () => 'x' + Math.random().toString(16).slice(2, 8);
+const bgList = () => (S.bgs || []).filter(b => !b.path.includes('/logo/'));
+function drawOrder(){
+  const L = S.layout, known = ELS.filter(n => L[n]).concat((L.extras || []).map(e => e.id)), out = [];
+  for (const n of L.order || []) if (known.includes(n) && !out.includes(n)) out.push(n);
+  for (const n of known) if (!out.includes(n)) out.push(n);
+  return out;
+}
+function selIds(){ return (S.sels && S.sels.length ? S.sels : (S.sel ? [S.sel] : [])).filter(id => getEl(id)); }
+function setSel(id, add){
+  if (add && id){ const st = new Set(selIds()); st.has(id) ? st.delete(id) : st.add(id); S.sels = [...st]; S.sel = S.sels[S.sels.length - 1] || null; }
+  else { S.sel = id || null; S.sels = id ? [id] : []; }
+}
+// ── biến chữ: đổi theo từng điểm (xem trước theo nhóm ảnh đang mở) ──
+function previewVars(){
+  const g = curGroup(), d = new Date(), p2 = n => String(n).padStart(2, '0');
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())), wd = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - wd);
+  const wk = Math.ceil(((t - Date.UTC(t.getUTCFullYear(), 0, 1)) / 86400000 + 1) / 7);
+  const base = {ngay: `${p2(d.getDate())}/${p2(d.getMonth() + 1)}/${d.getFullYear()}`, thang: `${p2(d.getMonth() + 1)}/${d.getFullYear()}`, nam: String(d.getFullYear()), tuan: 'W' + p2(wk), trang: '1'};
+  if (!g) return {...base, ten_diem: 'Tên điểm', ma: 'MÃ RP', dia_chi: '12 Đường Mẫu, Phường 1, Quận 1, TP HCM', phuong: 'Phường 1', quan: 'Quận 1', tinh: 'TP HCM', kenh: 'Kênh', so_anh: '4', so_man: '2', stt: '1', tong_trang: '1'};
+  return {...base, ten_diem: g.name, ma: g.code, dia_chi: g.address || '', phuong: g.ward || '', quan: g.district || '', tinh: g.city || '', kenh: g.channel || '',
+    so_anh: String(g.files.length), so_man: g.screens ? String(g.screens) : '', stt: String(S.idx + 1), tong_trang: String(g.slides || 1)};
+}
+const fillVars = (s, v) => String(s ?? '').replace(/\{(\w+)\}/g, (m, k) => k in v ? v[k] : m);
+// ── màu chữ «Tự động»: đen / trắng theo nền ngay dưới phần tử (cùng cách tính với máy chủ) ──
+const BGPX = {};
+function bgPixels(){
+  if (!S.bg) return null;
+  const u = 'api/files/backgrounds/' + enc(S.bg), o = BGPX[u];
+  if (o === undefined){
+    BGPX[u] = 0; const im = new Image();
+    im.onload = () => { try { const c = document.createElement('canvas'); c.width = 160; c.height = 90; const x = c.getContext('2d'); x.drawImage(im, 0, 0, 160, 90); BGPX[u] = x.getImageData(0, 0, 160, 90).data; } catch(e){ BGPX[u] = null; } renderSlide(); };
+    im.onerror = () => { BGPX[u] = null; }; im.src = u; return null;
+  }
+  return o || null;
+}
+const hexRgb = h => { const m = /^#?([0-9a-f]{6})$/i.exec(h || ''); if (!m) return null; const n = parseInt(m[1], 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+const lin = c => { c /= 255; return c <= .04045 ? c / 12.92 : Math.pow((c + .055) / 1.055, 2.4); };
+const textOn = rgb => (.2126 * lin(rgb[0]) + .7152 * lin(rgb[1]) + .0722 * lin(rgb[2])) > .179 ? '#111827' : '#FFFFFF';
+function underFill(id, box){
+  const cx = box[0] + box[2] / 2, cy = box[1] + box[3] / 2, o = drawOrder(), pos = o.includes(id) ? o.indexOf(id) : o.length;
+  for (const oid of o.slice(0, pos).reverse()){
+    const e = getEx(oid); if (!e || e.hidden || !['rect', 'ellipse', 'text'].includes(e.type)) continue;
+    const f = hexRgb(e.fill); if (f && (e.opacity ?? 100) >= 60 && e.x <= cx && cx <= e.x + e.w && e.y <= cy && cy <= e.y + e.h) return f;
+  }
+  return null;
+}
+function autoCol(box, fill, id){
+  const f = hexRgb(fill) || (id ? underFill(id, box) : null); if (f) return textOn(f);
+  const d = bgPixels(); if (!d) return '#111827';
+  const [sw, sh] = slideWH(), [x, y, w, h] = box;
+  const x0 = clamp(Math.floor(x / sw * 160), 0, 159), y0 = clamp(Math.floor(y / sh * 90), 0, 89);
+  const x1 = Math.max(x0 + 1, Math.min(160, Math.ceil((x + w) / sw * 160))), y1 = Math.max(y0 + 1, Math.min(90, Math.ceil((y + h) / sh * 90)));
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++){ const i = (yy * 160 + xx) * 4; r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+  return textOn([r / n, g / n, b / n]);
+}
+const ac = (v, box, fill, id) => String(v || '').toLowerCase() === 'auto' ? autoCol(box, fill, id) : v;
+// cỡ chữ tự co: giống geometry.fit_text_size / fit_block_size của máy chủ
+function fitTextPy(text, wIn, hIn, size, minSize, maxLines, font, bold){
+  text = String(text || ''); if (!text || wIn <= 0 || hIn <= 0) return size;
+  const wp = wIn * 72 * .94, hp = hIn * 72;
+  for (let s = Math.floor(size); s >= Math.floor(minSize); s--){ const n = lineCount(text, wp, s, font, bold); if (n > maxLines) continue; if (n <= 1 || n * s * 1.25 <= hp) return s; }
+  return minSize;
+}
+function fitBlockPy(text, wIn, hIn, size, maxLines, minSize, font, bold){
+  const ls = String(text || '').split('\n'), per = hIn / Math.max(1, ls.length); let s = Math.floor(size);
+  for (const l of ls) s = Math.min(s, fitTextPy(l, wIn, per, size, minSize, maxLines, font, bold));
+  return s;
+}
+function exHtml(e, v){
+  const x = e.x, y = e.y, w = e.w, h = e.h, k = scale;
+  let st = `left:${px(x)};top:${px(y)};width:${px(w)};height:${px(h)};`;
+  if (e.rot) st += `transform:rotate(${e.rot}deg);`;
+  if (e.opacity != null && e.opacity < 100) st += `opacity:${e.opacity / 100};`;
+  const rad = (e.radius || 0) / 100 * Math.min(w, h) * k, bd = e.stroke && e.stroke_w > 0 ? `border:${Math.max(1, e.stroke_w * k / 72).toFixed(2)}px solid ${e.stroke};` : '';
+  const shd = e.shadow ? 'box-shadow:0 3px 8px rgba(0,0,0,.35);' : '';
+  let inner = '';
+  if (e.type === 'rect' || e.type === 'ellipse') inner = `<div style="position:absolute;inset:0;box-sizing:border-box;background:${e.fill || 'transparent'};${bd}${shd}border-radius:${e.type === 'ellipse' ? '50%' : rad + 'px'}"></div>`;
+  else if (e.type === 'line') inner = `<div style="position:absolute;left:0;right:0;top:50%;height:${Math.max(1, (e.stroke_w || 1) * k / 72)}px;transform:translateY(-50%);background:${e.stroke || '#000'};${shd}"></div>`;
+  else if (e.type === 'image') inner = e.src ? `<img src="api/files/backgrounds/${enc(e.src)}" alt="" draggable="false" style="width:100%;height:100%;display:block;box-sizing:border-box;object-fit:${e.fit === 'cover' ? 'cover' : 'contain'};border-radius:${rad}px;${bd}${e.shadow ? 'filter:drop-shadow(0 3px 6px rgba(0,0,0,.35));' : ''}">`
+    : '<span style="display:grid;place-items:center;height:100%;background:#d9dde3;color:#5b6472;font-size:11px">Chọn ảnh</span>';
+  else {
+    const fam = e.font || (S.layout.font || {}).name || 'Arial', pad = e.pad ?? .06;
+    let s = fillVars(e.text, v); if (e.upper) s = s.toUpperCase();
+    const size = e.autofit !== false ? fitBlockPy(s, Math.max(.05, w - 2 * pad), Math.max(.05, h), e.size || 20, e.max_lines || 3, Math.min(e.size || 20, e.min_size || 8), fam, e.bold) : (e.size || 20);
+    const col = ac(e.color, [x, y, w, h], e.fill, e.id) || '#000';
+    inner = `<div class="ttext" style="position:absolute;inset:0;box-sizing:border-box;padding:${Math.min(pad, .04) * k}px ${pad * k}px;white-space:pre-wrap;background:${e.fill || 'transparent'};${bd}${shd}border-radius:${rad}px;align-items:${{top: 'flex-start', bottom: 'flex-end'}[e.valign] || 'center'};text-align:${e.align || 'left'};font-family:'${fam}',Arial;font-size:${size * k / 72}px;font-weight:${e.bold ? 700 : 400};font-style:${e.italic ? 'italic' : 'normal'};text-decoration:${e.underline ? 'underline' : 'none'};line-height:${e.line || 1.15};letter-spacing:${(e.tracking || 0) / 100}em;color:${col}"><span>${esc(s)}</span></div>`;
+  }
+  return `<div class="el ex${e.hidden ? ' hid' : ''}${e.locked ? ' locked' : ''}" data-el="${esc(e.id)}" style="${st}">${inner}</div>`;
+}
+// ── thêm / xoá / nhân bản / lớp / căn ──
+function addEx(type, props = {}){
+  pushUndo();
+  const [sw, sh] = slideWH(), d = {id: newId(), type, x: 1, y: 1, w: 3, h: 1, rot: 0, opacity: 100, locked: false, hidden: false, name: '', ...deep(EX_DEF[type]), ...props};
+  if (props.x == null){ d.x = r2((sw - d.w) / 2); d.y = r2((sh - d.h) / 2); }
+  S.layout.extras = S.layout.extras || []; S.layout.extras.push(d); S.layout.order = drawOrder();
+  if (props._back){ delete d._back; moveLayerRaw(d.id, 'back'); }
+  setSel(d.id); S.dirty = true; saveDraft(); renderSlide(); renderInsp(); renderHeader(); return d;
+}
+function delSel(){
+  const ids = selIds(); if (!ids.length) return; pushUndo();
+  for (const id of ids){ if (isFixed(id)) S.opts.visible[id] = false; else S.layout.extras = S.layout.extras.filter(e => e.id !== id); }
+  S.layout.order = drawOrder(); setSel(null); saveDraft(); renderSlide(); renderInsp(); renderHeader();
+  if (ids.some(isFixed)) toast('Khối cố định được ẩn đi (bật lại ở danh sách lớp).');
+}
+function dupSel(){
+  const ids = selIds().filter(id => !isFixed(id)); if (!ids.length) return toast('Tiêu đề, bảng, ảnh hiện trường… là khối cố định, không nhân bản được.');
+  pushUndo(); const nw = ids.map(id => { const e = deep(getEx(id)); e.id = newId(); e.x = r2(e.x + .2); e.y = r2(e.y + .2); e.locked = false; S.layout.extras.push(e); return e.id; });
+  S.layout.order = drawOrder(); S.sels = nw; S.sel = nw[nw.length - 1]; saveDraft(); renderSlide(); renderInsp();
+}
+function pasteClip(){
+  pushUndo(); S.layout.extras = S.layout.extras || [];
+  const nw = S.clip.map(e0 => { const e = deep(e0); e.id = newId(); e.x = r2(e.x + .2); e.y = r2(e.y + .2); S.layout.extras.push(e); return e.id; });
+  S.clip = S.clip.map(e => ({...e, x: r2(e.x + .2), y: r2(e.y + .2)}));
+  S.layout.order = drawOrder(); S.sels = nw; S.sel = nw[nw.length - 1]; saveDraft(); renderSlide(); renderInsp();
+}
+function moveLayerRaw(id, to){
+  const o = drawOrder(), i = o.indexOf(id); if (i < 0) return; o.splice(i, 1);
+  if (to === 'front') o.push(id); else if (to === 'back') o.unshift(id); else if (to === 'up') o.splice(Math.min(o.length, i + 1), 0, id); else o.splice(Math.max(0, i - 1), 0, id);
+  S.layout.order = o;
+}
+function moveLayer(id, to){ if (!getEl(id)) return; pushUndo(); moveLayerRaw(id, to); saveDraft(); renderSlide(); renderInsp(); }
+function alignSel(kind){
+  const ids = selIds().filter(id => !getEl(id).locked); if (!ids.length) return;
+  const [sw, sh] = slideWH(), bx = ids.map(id => [id, ...elemBox(id)]);
+  let L = 0, T = 0, R = sw, B = sh;
+  if (ids.length > 1){ L = Math.min(...bx.map(b => b[1])); T = Math.min(...bx.map(b => b[2])); R = Math.max(...bx.map(b => b[1] + b[3])); B = Math.max(...bx.map(b => b[2] + b[4])); }
+  if ((kind === 'dh' || kind === 'dv') && bx.length < 3) return toast('Chọn ít nhất 3 phần tử (Shift + bấm) để chia đều khoảng cách.');
+  pushUndo();
+  const set = (id, x, y) => { const c = getEl(id); if (x != null){ c.x = r2(x); if (id === 'title') c.full_width_on_slide = false; } if (y != null) c.y = r2(y); };
+  if (kind === 'dh' || kind === 'dv'){
+    const i = kind === 'dh' ? 1 : 2, srt = [...bx].sort((a, b) => a[i] - b[i]), tot = srt.reduce((a, b) => a + b[i + 2], 0), gap = ((kind === 'dh' ? R - L : B - T) - tot) / (srt.length - 1);
+    let pos = kind === 'dh' ? L : T; for (const b of srt){ kind === 'dh' ? set(b[0], pos, null) : set(b[0], null, pos); pos += b[i + 2] + gap; }
+  } else for (const [id, x, y, w, h] of bx){
+    if (kind === 'l') set(id, L, null); if (kind === 'c') set(id, (L + R - w) / 2, null); if (kind === 'r') set(id, R - w, null);
+    if (kind === 't') set(id, null, T); if (kind === 'm') set(id, null, (T + B - h) / 2); if (kind === 'b') set(id, null, B - h);
+  }
+  saveDraft(); renderSlide(); renderInsp();
+}
+function alignHtml(n){
+  const b = (k, l, t) => `<button data-al="${k}" title="${t}">${l}</button>`;
+  return `<div class="card" style="gap:5px"><div class="small muted">Căn ${n > 1 ? 'các phần tử đã chọn' : 'theo slide'}</div><div class="al">${b('l', 'Trái', 'Căn trái')}${b('c', 'Giữa ↔', 'Căn giữa ngang')}${b('r', 'Phải', 'Căn phải')}${n > 2 ? b('dh', 'Đều ↔', 'Chia đều ngang') : '<span></span>'}${b('t', 'Trên', 'Căn trên')}${b('m', 'Giữa ↕', 'Căn giữa dọc')}${b('b', 'Dưới', 'Căn dưới')}${n > 2 ? b('dv', 'Đều ↕', 'Chia đều dọc') : '<span></span>'}</div></div>`;
+}
+function layersHtml(){
+  const ord = drawOrder(), sels = selIds();
+  return `<div class="card" style="gap:2px"><div class="small muted" style="margin-bottom:4px;display:flex"><span style="flex:1">Lớp — trên cùng ở đầu</span><span class="tiny">${ord.length}</span></div>${[...ord].reverse().map(id => {
+    const e = getEx(id);
+    return `<div class="layer ${sels.includes(id) ? 'on' : ''}" data-layer="${esc(id)}"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(elLabel(id))}${isFixed(id) ? ' <span class="tiny muted">· khối</span>' : ''}${e && e.locked ? ' <span class="tiny muted">· khoá</span>' : ''}</span>
+      <button class="btn icon sm ghost" data-up="${esc(id)}" title="Lên một lớp" aria-label="Lên một lớp">↑</button><button class="btn icon sm ghost" data-down="${esc(id)}" title="Xuống một lớp" aria-label="Xuống một lớp">↓</button>
+      <label class="c tiny muted" title="Hiện / ẩn"><input type="checkbox" data-vis="${esc(id)}" ${elShown(id) ? 'checked' : ''}></label></div>`; }).join('')}</div>`;
+}
+// ── bảng thuộc tính phần tử tự do ──
+function exInspHtml(e){
+  const t = e.type, num = (k, l, mn, mx, stp) => `<label class="f">${l}<input class="inp" type="number" min="${mn}" max="${mx}" step="${stp}" data-e="${k}" data-num="1" value="${e[k] ?? ''}"></label>`;
+  const tog = (k, l, st) => `<button class="btn icon" data-etog="${k}" aria-pressed="${!!e[k]}" style="${e[k] ? 'border-color:#2e9bff;background:var(--sel);' : ''}${st}" aria-label="${l}" title="${l}">${l[0]}</button>`;
+  let h = `<div style="display:flex;align-items:center;gap:6px"><h2 style="flex:1">${esc(EX_LABEL[t])}</h2><span class="tiny muted">đang chọn</span></div>
+    <div style="display:flex;gap:5px;flex-wrap:wrap"><button class="btn sm" data-act="dup" title="Ctrl+D">Nhân bản</button><button class="btn sm" data-act="lock">${e.locked ? 'Mở khoá' : 'Khoá'}</button><button class="btn sm" data-act="front" title="Ctrl+]">Lên trên cùng</button><button class="btn sm" data-act="back" title="Ctrl+[">Xuống dưới cùng</button><button class="btn sm danger" data-act="del" title="Delete">Xoá</button></div>`;
+  if (t === 'text'){
+    h += `<div class="card"><label class="f">Nội dung (Enter xuống dòng)<textarea class="inp" data-e="text" rows="3">${esc(e.text)}</textarea></label>
+      <div class="tiny muted">Bấm để chèn chữ tự đổi theo từng điểm:</div><div class="chips">${VARS.map(([k, l]) => `<button data-var="${k}" title="{${k}}">${l}</button>`).join('')}</div>
+      <label class="f">Font<select class="inp" data-e="font">${opt('', e.font || '', 'Theo mẫu (' + ((S.layout.font || {}).name || 'Arial') + ')')}${[...new Set([...(BRAND.fonts || []), ...FONTS])].map(f => opt(f, e.font || '')).join('')}</select></label>
+      <div style="display:flex;gap:6px;align-items:end">${num('size', 'Cỡ', 4, 200, 1)}${tog('bold', 'B', 'font-weight:700')}${tog('italic', 'I', 'font-style:italic')}${tog('underline', 'U', 'text-decoration:underline')}</div>
+      <div class="seg" style="align-self:flex-start">${['left', 'center', 'right'].map(a => `<button data-eset="align" data-v="${a}" class="${(e.align || 'left') === a ? 'on' : ''}">${{left: 'Trái', center: 'Giữa', right: 'Phải'}[a]}</button>`).join('')}</div>
+      <div class="seg" style="align-self:flex-start">${['top', 'middle', 'bottom'].map(a => `<button data-eset="valign" data-v="${a}" class="${(e.valign || 'middle') === a ? 'on' : ''}">${{top: 'Trên', middle: 'Giữa', bottom: 'Dưới'}[a]}</button>`).join('')}</div>
+      ${colorRow('Màu chữ', e.color, 'color', {auto: true})}
+      <div class="g3">${num('line', 'Giãn dòng', .7, 3, .05)}${num('tracking', 'Giãn chữ', -20, 100, 1)}${num('max_lines', 'Số dòng', 1, 20, 1)}</div>
+      <label class="c"><input type="checkbox" data-e="autofit" ${e.autofit !== false ? 'checked' : ''}> Tự co chữ cho vừa khung</label>
+      ${e.autofit !== false ? `<div class="g2">${num('min_size', 'Cỡ nhỏ nhất', 4, 200, 1)}</div>` : ''}
+      <label class="c"><input type="checkbox" data-e="upper" ${e.upper ? 'checked' : ''}> VIẾT HOA</label></div>`;
+  }
+  if (t === 'image') h += `<div class="card"><div style="display:flex;gap:8px;align-items:center"><span class="logo-t" style="width:70px;background-image:url('api/files/backgrounds/${enc(e.src || '')}')"></span><button class="btn sm" data-act="pick">Đổi ảnh…</button></div>
+    <label class="f">Cách đặt<select class="inp" data-e="fit">${opt('contain', e.fit, 'Vừa khung (không cắt)')}${opt('cover', e.fit, 'Lấp đầy khung (cắt viền)')}</select></label></div>`;
+  if (t !== 'line'){
+    h += `<div class="card">${t !== 'image' ? colorRow(t === 'text' ? 'Màu nền khung chữ' : 'Màu nền', e.fill, 'fill', {none: true}) : ''}
+      ${colorRow('Màu viền', e.stroke, 'stroke', {none: true})}<div class="g2">${num('stroke_w', 'Độ dày viền (pt)', 0, 40, .5)}</div>
+      ${t !== 'ellipse' ? `<label class="f">Bo góc: ${e.radius || 0}%<input type="range" min="0" max="50" step="1" value="${e.radius || 0}" data-e="radius" data-num="1"></label>` : ''}
+      <label class="c"><input type="checkbox" data-e="shadow" ${e.shadow ? 'checked' : ''}> Đổ bóng</label></div>`;
+  } else h += `<div class="card">${colorRow('Màu đường', e.stroke, 'stroke')}<div class="g2">${num('stroke_w', 'Độ dày (pt)', .25, 40, .5)}</div><label class="c"><input type="checkbox" data-e="shadow" ${e.shadow ? 'checked' : ''}> Đổ bóng</label></div>`;
+  h += `<div class="card"><label class="f">Độ trong suốt: ${e.opacity ?? 100}%<input type="range" min="5" max="100" step="5" value="${e.opacity ?? 100}" data-e="opacity" data-num="1"></label>
+    <div style="display:flex;gap:6px;align-items:end">${num('rot', 'Xoay (độ)', -360, 360, 1)}<button class="btn sm" data-rot="-15">↺ 15°</button><button class="btn sm" data-rot="15">↻ 15°</button><button class="btn sm" data-rot="0">0°</button></div>
+    <label class="f">Tên (để AI / bạn dễ gọi)<input class="inp" data-e="name" value="${esc(e.name || '')}" placeholder="vd logo-goc, nhan-tuan"></label></div>`;
+  h += alignHtml(1);
+  h += `<div class="card g2" id="posCard" style="display:grid">${[['x', 'X (inch)', e.x], ['y', 'Y (inch)', e.y], ['w', 'Rộng', e.w], ['h', 'Cao', e.h]].map(([k, l, v]) => `<label class="f">${l}<input class="inp" type="number" step="0.01" data-pos="${k}" value="${r2(v)}"></label>`).join('')}</div>`;
+  return h;
+}
+function bindExInsp(p, c){
+  if (isFixed(S.sel)) return;
+  const e = c, live = () => { saveDraft(); renderSlide(); };
+  p.querySelectorAll('[data-e]').forEach(i => {
+    const k = i.dataset.e, ev = (i.type === 'range' || i.tagName === 'TEXTAREA') ? 'input' : 'change';
+    i.addEventListener(ev, () => {
+      if (!i._u){ pushUndo(); i._u = true; }
+      e[k] = i.type === 'checkbox' ? i.checked : (i.dataset.num ? +i.value : i.value);
+      live();
+      if (i.type === 'range'){ const l = i.closest('label'); l.firstChild.textContent = l.firstChild.textContent.replace(/-?\d+(\.\d+)?%/, i.value + '%'); }
+      else if (ev === 'change') renderInsp();
+    });
+    if (ev === 'input') i.addEventListener('change', () => { i._u = false; if (k === 'name') renderInsp(); });
+  });
+  p.querySelectorAll('[data-etog]').forEach(b => b.onclick = () => { pushUndo(); e[b.dataset.etog] = !e[b.dataset.etog]; live(); renderInsp(); });
+  p.querySelectorAll('[data-eset]').forEach(b => b.onclick = () => { pushUndo(); e[b.dataset.eset] = b.dataset.v; live(); renderInsp(); });
+  p.querySelectorAll('[data-rot]').forEach(b => b.onclick = () => { pushUndo(); const d = +b.dataset.rot; e.rot = d === 0 ? 0 : ((e.rot || 0) + d) % 360; live(); renderInsp(); });
+  const ta = p.querySelector('textarea[data-e="text"]');
+  p.querySelectorAll('[data-var]').forEach(b => b.onclick = () => {
+    pushUndo(); const tok = '{' + b.dataset.var + '}';
+    if (ta){ const a = ta.selectionStart ?? ta.value.length, z = ta.selectionEnd ?? a; ta.value = ta.value.slice(0, a) + tok + ta.value.slice(z); e.text = ta.value; live(); ta.focus(); ta.selectionStart = ta.selectionEnd = a + tok.length; }
+  });
+}
+// ── tab Thiết kế (thêm phần tử, ảnh & logo, bộ nhận diện, tính năng thông minh) ──
+const SHAPES = [
+  ['rect', 'Chữ nhật', '<rect x="4" y="7" width="22" height="14" fill="currentColor"/>', () => addEx('rect', {w: 3, h: 2, fill: brandCol(0)})],
+  ['round', 'Bo góc', '<rect x="4" y="7" width="22" height="14" rx="5" fill="currentColor"/>', () => addEx('rect', {w: 3, h: 2, radius: 20, fill: brandCol(0)})],
+  ['ellipse', 'Tròn', '<circle cx="15" cy="14" r="8" fill="currentColor"/>', () => addEx('ellipse', {w: 2, h: 2, fill: brandCol(0)})],
+  ['line', 'Đường kẻ', '<path d="M4 14h22" stroke="currentColor" stroke-width="2.5"/>', () => addEx('line', {w: 5, h: .2, stroke: brandCol(2), stroke_w: 2})],
+  ['bar', 'Dải chân trang', '<rect x="3" y="18" width="24" height="5" fill="currentColor"/>', () => { const [sw, sh] = slideWH(); addEx('rect', {x: 0, y: r2(sh - .3), w: sw, h: .3, fill: brandCol(0), name: 'dai-chan-trang', _back: true}); }],
+  ['frame', 'Khung viền', '<rect x="5" y="7" width="20" height="14" fill="none" stroke="currentColor" stroke-width="2.5"/>', () => addEx('rect', {w: 6, h: 4, fill: '', stroke: brandCol(0), stroke_w: 3})],
+];
+const TEXTS = {
+  h1: () => addEx('text', {text: 'Tiêu đề', size: 36, bold: true, w: 8, h: 1, max_lines: 2, color: 'auto'}),
+  h2: () => addEx('text', {text: 'Tiêu đề phụ', size: 24, bold: true, w: 6, h: .7, max_lines: 2, color: 'auto'}),
+  p: () => addEx('text', {text: 'Nhập nội dung…', size: 14, w: 5, h: 1.2, max_lines: 6, valign: 'top', color: 'auto'}),
+  tag: () => addEx('text', {text: 'BÁO CÁO {tuan}', size: 14, bold: true, w: 2.6, h: .5, align: 'center', fill: brandCol(0), color: 'auto', radius: 50, name: 'nhan-tuan'}),
+  date: () => addEx('text', {text: 'Ngày {ngay}', size: 12, w: 2.4, h: .4, color: 'auto', name: 'ngay-xuat'}),
+  week: () => addEx('text', {text: 'Tuần {tuan} · {thang}', size: 12, w: 2.6, h: .4, color: 'auto'}),
+  addr: () => addEx('text', {text: '{dia_chi}', size: 12, w: 6, h: .5, max_lines: 2, color: 'auto'}),
+  code: () => addEx('text', {text: '{ma} · {ten_diem}', size: 14, bold: true, w: 6, h: .5, color: 'auto'}),
+  count: () => addEx('text', {text: '{so_anh} ảnh · {so_man} màn', size: 12, w: 3, h: .4, color: 'auto'}),
+};
+function logoList(){
+  const brand = (BRAND.logos || []).map(p => ({path: p, tag: 'chung'}));
+  const mine = (S.bgs || []).filter(b => b.path.includes('/logo/') && !(BRAND.logos || []).includes(b.path)).map(b => ({path: b.path, tag: b.path.startsWith('shared/') ? 'chung' : ''}));
+  return [...brand, ...mine];
+}
+function addImage(src){
+  const im = new Image();
+  im.onload = () => { const ar = im.naturalWidth / Math.max(1, im.naturalHeight); let w = 1.8, h = w / ar; if (h > 1.8){ h = 1.8; w = h * ar; } addEx('image', {src, w: r2(w), h: r2(h), name: src.split('/').pop().replace(/\.\w+$/, '').slice(0, 24)}); };
+  im.onerror = () => addEx('image', {src, w: 1.8, h: 1});
+  im.src = 'api/files/backgrounds/' + enc(src);
+}
+function pickImage(done){
+  const list = logoList().concat(bgList().map(b => ({path: b.path, tag: 'nền'})));
+  modal('Chọn ảnh / logo', list.length ? `<div class="g3" style="max-height:60vh;overflow:auto">${list.map(x => `<button class="logo-t" data-pk="${esc(x.path)}" style="background-image:url('api/files/backgrounds/${enc(x.path)}')" title="${esc(x.path)}">${x.tag ? `<i>${x.tag}</i>` : ''}</button>`).join('')}</div>` : '<p class="muted">Chưa có ảnh — tải logo lên ở tab Thiết kế.</p>',
+    [['Đóng', 'btn', null]], {width: 560, onOpen: ov => ov.querySelectorAll('[data-pk]').forEach(b => b.onclick = () => { ov.remove(); done(b.dataset.pk); })});
+}
+function renderDesignTab(s){
+  const admin = S.me && ['admin', 'super_admin'].includes(S.me.role), logos = logoList(), sel = selIds();
+  s.innerHTML = `<h2>Thiết kế slide</h2>
+    <div class="card"><div class="h">Chữ</div>
+      <button class="btn" data-tx="h1" style="justify-content:flex-start;font-size:16px;font-weight:700;height:36px">Thêm tiêu đề</button>
+      <button class="btn" data-tx="h2" style="justify-content:flex-start;font-size:13px;font-weight:600;height:30px">Thêm tiêu đề phụ</button>
+      <button class="btn" data-tx="p" style="justify-content:flex-start">Thêm đoạn chữ</button>
+      <button class="btn" data-tx="tag" style="justify-content:flex-start"><span style="background:${brandCol(0)};color:${textOn(hexRgb(brandCol(0)) || [23, 116, 210])};border-radius:99px;padding:1px 10px;font-weight:700;font-size:11px">NHÃN NỀN MÀU</span></button>
+      <div class="tiny muted">Chữ tự đổi theo từng điểm khi xuất:</div>
+      <div class="chips">${[['date', 'Ngày xuất'], ['week', 'Tuần'], ['addr', 'Địa chỉ'], ['code', 'Mã + tên'], ['count', 'Số ảnh / số màn']].map(([k, l]) => `<button data-tx="${k}">${l}</button>`).join('')}</div></div>
+    <div class="card"><div class="h">Hình</div><div class="g3">${SHAPES.map(([k, l, svg]) => `<button class="shp" data-shp="${k}" title="${l}"><svg width="30" height="28" viewBox="0 0 30 28" style="color:${brandCol(0)}">${svg}</svg>${l}</button>`).join('')}</div></div>
+    <div class="card"><div class="h" style="justify-content:space-between">Ảnh &amp; logo <span class="tiny muted">${logos.length}</span></div>
+      ${logos.length ? `<div class="g3">${logos.map(x => `<button class="logo-t" data-logo="${esc(x.path)}" style="background-image:url('api/files/backgrounds/${enc(x.path)}')" title="${esc(x.path.split('/').pop())}">${x.tag ? `<i>${x.tag}</i>` : ''}</button>`).join('')}</div>` : '<span class="tiny muted">Chưa có logo — tải lên để chèn vào slide.</span>'}
+      <button class="btn" id="bUpLogo" style="justify-content:center">Tải logo / ảnh lên…</button>
+      ${admin ? '<label class="c tiny"><input type="checkbox" id="cLogoShared"> Tải lên làm logo chung (mọi người dùng được)</label>' : ''}</div>
+    <div class="card"><div class="h" style="justify-content:space-between">Bộ nhận diện công ty ${admin ? '<button class="btn sm" id="bBrand">Sửa…</button>' : ''}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">${(BRAND.colors || []).map(c => `<button class="sw" data-bcol="${c}" style="background:${c}" title="${sel.length ? 'Tô màu ' + c + ' cho phần tử đang chọn' : c}" aria-label="Màu ${c}"></button>`).join('') || '<span class="tiny muted">Chưa có màu chung.</span>'}</div>
+      ${(BRAND.fonts || []).length ? `<div class="tiny muted">Font: ${BRAND.fonts.map(esc).join(', ')}</div>` : ''}
+      <div class="tiny muted">Chọn phần tử rồi bấm màu để tô nhanh.</div></div>
+    <div class="card"><div class="h">Thông minh</div>
+      <button class="btn" id="bAutoCol" style="justify-content:flex-start" title="Đen / trắng tuỳ nền dưới từng chữ">Chữ tự tương phản với ảnh nền</button>
+      <button class="btn" id="bImport" style="justify-content:flex-start">Nhập mẫu từ file PowerPoint…</button>
+      <button class="btn" id="bLoadAi" style="justify-content:flex-start" title="Thiết kế mà Gemini / Claude… đang dùng khi xuất cho bạn">Mở thiết kế AI đang dùng</button>
+      <p class="tiny muted" style="margin:0">Ảnh mỗi slide tự xếp lưới theo số ảnh của điểm (Ảnh / slide = Tự). Chữ dài tự co cho vừa khung. Kéo phần tử sẽ tự hít vào mép, tâm slide và phần tử khác.</p></div>`;
+  s.querySelectorAll('[data-tx]').forEach(b => b.onclick = () => TEXTS[b.dataset.tx]());
+  s.querySelectorAll('[data-shp]').forEach(b => b.onclick = () => SHAPES.find(x => x[0] === b.dataset.shp)[3]());
+  s.querySelectorAll('[data-logo]').forEach(b => b.onclick = () => addImage(b.dataset.logo));
+  s.querySelectorAll('[data-bcol]').forEach(b => b.onclick = () => paintSel(b.dataset.bcol));
+  $('#bUpLogo').onclick = () => $('#logoInput').click();
+  if ($('#bBrand')) $('#bBrand').onclick = brandDlg;
+  $('#bAutoCol').onclick = () => {
+    pushUndo(); const L = S.layout;
+    if (L.title) L.title.color = 'auto'; if (L.channel) L.channel.color = 'auto'; L.font = L.font || {}; L.font.color = 'auto';
+    for (const e of L.extras || []) if (e.type === 'text') e.color = 'auto';
+    saveDraft(); renderSlide(); renderInsp(); toast(S.bg ? 'Mọi chữ tự chọn đen / trắng theo ảnh nền ngay dưới.' : 'Đã bật — chọn ảnh nền ở tab Mẫu để thấy chữ tự đổi màu.');
+  };
+  $('#bImport').onclick = importPptxDlg;
+  $('#bLoadAi').onclick = loadAiDesign;
+}
+function paintSel(col){
+  const ids = selIds(); if (!ids.length) return toast('Chọn phần tử trên slide trước.');
+  pushUndo();
+  for (const id of ids){
+    const c = getEl(id);
+    if (id === 'info'){ S.layout.font = S.layout.font || {}; S.layout.font.color = col; }
+    else if (isFixed(id)) { if (id !== 'image' && id !== 'avatar') c.color = col; }
+    else if (c.type === 'text') c.fill ? (c.fill = col) : (c.color = col);
+    else if (c.type === 'line' || c.type === 'image') c.stroke = col, c.stroke_w = c.stroke_w || (c.type === 'image' ? 2 : c.stroke_w);
+    else c.fill = col;
+  }
+  saveDraft(); renderSlide(); renderInsp();
+}
+$('#logoInput').onchange = async e => {
+  const fs = [...e.target.files]; e.target.value = ''; let ok = 0, last = '';
+  const shared = !!($('#cLogoShared') && $('#cLogoShared').checked);
+  for (const f of fs){
+    const rel = (shared ? 'shared/logo/' : `users/${S.me.id}/logo/`) + f.name.normalize('NFC').replace(/[\\/:*?"<>|#%]+/g, '_');
+    try { await api('/files/backgrounds/' + enc(rel), {method: 'PUT', body: f}); ok++; last = rel; } catch(err){ toast(err.message); }
+  }
+  await loadBgs();
+  if (shared && ok){ try { const b = deep(BRAND); b.logos = [...new Set([...(b.logos || []), ...fs.map(f => 'shared/logo/' + f.name.normalize('NFC').replace(/[\\/:*?"<>|#%]+/g, '_'))])]; BRAND = (await api('/admin/brand', {method: 'PUT', json: b})).brand; } catch(err){ toast(err.message); } }
+  renderSide(); if (ok){ toast(`Đã tải ${ok} ảnh lên.`); if (fs.length === 1) addImage(last); }
+};
+async function brandDlg(){
+  const shared = (S.bgs || []).filter(b => b.path.startsWith('shared/'));
+  const r = await modal('Bộ nhận diện công ty', `<p class="small muted" style="margin:0">Màu, font và logo chung hiện ở tab Thiết kế của mọi người — dùng để thiết kế đúng nhận diện Golden Asia.</p>
+    <label class="f">Tên thương hiệu<input class="inp" id="brName" value="${esc(BRAND.name || '')}" placeholder="vd Golden Asia"></label>
+    <label class="f">Màu (cách nhau dấu phẩy, #RRGGBB)<input class="inp" id="brCols" value="${esc((BRAND.colors || []).join(', '))}"></label>
+    <div style="display:flex;gap:6px;align-items:center"><input type="color" id="brPick" value="#1774d2" style="width:34px;height:28px;border:0;background:none"><button class="btn sm" id="brAdd">Thêm màu này</button></div>
+    <label class="f">Font (cách nhau dấu phẩy)<input class="inp" id="brFonts" value="${esc((BRAND.fonts || []).join(', '))}" placeholder="vd Be Vietnam Pro, Arial"></label>
+    <div class="small muted">Logo chung (chọn trong ảnh chung)</div>
+    <div class="g3" style="max-height:38vh;overflow:auto">${shared.map(b => `<label class="logo-t" style="background-image:url('api/files/backgrounds/${enc(b.path)}')" title="${esc(b.path)}"><input type="checkbox" data-bl="${esc(b.path)}" ${(BRAND.logos || []).includes(b.path) ? 'checked' : ''} style="position:absolute;left:4px;top:4px"></label>`).join('') || '<span class="tiny muted">Chưa có ảnh chung — tải logo lên với ô «logo chung».</span>'}</div>`,
+    [['Huỷ', 'btn', null], ['Lưu', 'btn pri', ov => ({name: ov.querySelector('#brName').value.trim(), colors: ov.querySelector('#brCols').value.split(/[,\s]+/).filter(Boolean),
+      fonts: ov.querySelector('#brFonts').value.split(',').map(x => x.trim()).filter(Boolean), logos: [...ov.querySelectorAll('[data-bl]:checked')].map(i => i.dataset.bl)})]],
+    {width: 600, onOpen: ov => { ov.querySelector('#brAdd').onclick = () => { const i = ov.querySelector('#brCols'); i.value = (i.value ? i.value + ', ' : '') + ov.querySelector('#brPick').value.toUpperCase(); }; }});
+  if (!r) return;
+  try { BRAND = (await api('/admin/brand', {method: 'PUT', json: r})).brand; toast('Đã lưu bộ nhận diện.'); renderSide(); renderInsp(); } catch(e){ toast(e.message); }
+}
+async function importPptxDlg(){
+  const r = await modal('Nhập mẫu từ PowerPoint', `<p class="small muted" style="margin:0">Chọn file .pptx đã thiết kế sẵn (vd làm trên Canva rồi tải về dạng PowerPoint). Máy chủ đọc một slide: ảnh nền, chữ, hình, logo thành phần tử chỉnh được.</p>
+    <input type="file" id="ipFile" accept=".pptx" class="inp" style="padding:3px">
+    <div class="g2"><label class="f">Lấy slide số<input class="inp" type="number" id="ipSlide" min="1" value="1"></label></div>
+    <label class="c"><input type="checkbox" id="ipPhoto" checked> Ảnh lớn nhất trên slide = vùng ảnh hiện trường</label>
+    <label class="c"><input type="checkbox" id="ipKeep"> Giữ phần tử tự do đang có (không thì thay hết)</label>`,
+    [['Huỷ', 'btn', null], ['Nhập mẫu', 'btn pri', ov => { const f = ov.querySelector('#ipFile').files[0]; if (!f){ toast('Chọn file .pptx.'); return false; } return {f, slide: +ov.querySelector('#ipSlide').value || 1, photo: ov.querySelector('#ipPhoto').checked, keep: ov.querySelector('#ipKeep').checked}; }]]);
+  if (!r) return;
+  log('Đang đọc file PowerPoint…');
+  let d; try { d = await api(`/design/import?slide=${r.slide}&photo=${r.photo ? 1 : 0}`, {method: 'POST', body: r.f, headers: {'Content-Type': 'application/octet-stream'}}); } catch(e){ return toast(e.message); }
+  pushUndo();
+  const L = S.layout;
+  S.opts.slide_size = d.slide_size;
+  if (d.image_box && L.image) Object.assign(L.image, d.image_box);
+  const back = d.extras.filter(e => e.locked && e.type === 'rect').map(e => e.id);
+  L.extras = (r.keep ? (L.extras || []) : []).concat(d.extras);
+  L.order = [...back, ...ELS.filter(n => L[n]), ...L.extras.map(e => e.id).filter(id => !back.includes(id))];
+  if (d.background) S.bg = d.background;
+  await loadBgs(); S.dirty = true; saveDraft(); renderAll(); fitZoom();
+  toast(`Đã nhập slide ${d.slide_no}/${d.slides}: ${d.extras.length} phần tử${d.background ? ' + ảnh nền' : ''}.` + (d.notes.length ? ' ' + d.notes.join(' ') : ''));
+  log('Đã nhập mẫu từ PowerPoint — chỉnh tiếp rồi lưu thành mẫu.');
+}
+async function loadAiDesign(){
+  let d; try { d = await api('/me/agent-default?full=1'); } catch(e){ return toast(e.message); }
+  if (!d.default) return toast('AI chưa có mặc định — đang dùng mẫu «Báo cáo», nền trắng.');
+  if (S.dirty && !(await modal('Mở thiết kế AI', 'Thay bố cục đang chỉnh bằng thiết kế AI đang dùng? (Ctrl+Z để quay lại)', [['Huỷ', 'btn', false], ['Mở', 'btn pri', true]]))) return;
+  pushUndo();
+  const keep = {channel_filter: S.opts.channel_filter, city_filter: S.opts.city_filter, district_filter: S.opts.district_filter};
+  S.layout = deep(d.preset.layout || {}); S.opts = Object.assign(defaultOpts(), deep(d.preset.opts || {}), keep);
+  S.opts.visible = Object.assign({image: true, avatar: true, title: true, info: true, channel: true}, S.opts.visible || {});
+  S.opts.fx = Object.assign(defaultFx(), S.opts.fx || {}); S.opts.qty_show = Object.assign({LCD: true, DP: true, DS: true, GP: true}, S.opts.qty_show || {});
+  S.bg = d.default.background || ''; S.presetName = d.default.preset_name || 'Thiết kế AI'; S.presetId = '';
+  setSel(null); saveDraft(); renderAll(); reanalyze();
+  toast(`Đã mở thiết kế AI (${d.scope === 'company' ? 'mặc định chung công ty' : 'của bạn'}). Chỉnh xong bấm «Đặt làm mặc định cho AI» ở tab Mẫu.`);
 }
 
 // ═══════════════════════ thanh trên ═══════════════════════

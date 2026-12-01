@@ -19,6 +19,6 @@ scp -q -i "$KEY" -o BatchMode=yes server/static/* "$HOST:/tmp/autopptx-server/st
 scp -q -i "$KEY" -o BatchMode=yes \
   autopptx2/__init__.py autopptx2/constants.py autopptx2/datasource.py \
   autopptx2/effects.py autopptx2/exporter.py autopptx2/fonts.py autopptx2/geometry.py \
-  autopptx2/qa.py autopptx2/pipeline.py \
+  autopptx2/qa.py autopptx2/pipeline.py autopptx2/design.py \
   "$HOST:/tmp/autopptx-server/autopptx2/"
 "${SSH[@]}" 'bash /tmp/autopptx-server/setup.sh'

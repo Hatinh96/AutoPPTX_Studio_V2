@@ -57,6 +57,24 @@ Link có thể là thư mục, **file nén .zip / .rar / .7z** (máy chủ tự 
 - **Xem ảnh để đếm tivi**: `POST /api/link/photos` `{"link": "…", "codes": ["HLBAUCAT"], "max_images": 12}` → ảnh
   thu nhỏ (base64 JPEG) + `screens` (số màn theo FILE TỔNG) mỗi mã — AI nhìn ảnh, đếm màn, báo mã thiếu ảnh.
 
+### Thiết kế slide kiểu Canva (chữ, hình, logo tự do)
+
+- Bố cục có thêm `layout.extras` — danh sách phần tử `{id, type: text|rect|ellipse|line|image, x, y, w, h (inch),
+  text, size, color, fill, stroke, stroke_w, radius 0–50, opacity, rot, bold, italic, align, valign, src, fit…}`
+  và `layout.order` (thứ tự lớp, dưới → trên, gồm cả khối cố định `image, avatar, title, info, channel`).
+- Chữ có biến thay theo từng điểm: `{ten_diem} {ma} {dia_chi} {phuong} {quan} {tinh} {kenh} {so_anh} {so_man}
+  {stt} {trang} {tong_trang} {ngay} {thang} {nam} {tuan}`.
+- Màu chữ `"auto"` (cả `layout.title.color`, `layout.channel.color`, `layout.font.color`): máy chủ tự chọn đen /
+  trắng theo hình màu hoặc ảnh nền ngay dưới chữ.
+- AI chỉnh thiết kế mặc định bằng lệnh: `PATCH /api/me/agent-default` `{"design_ops": [{"op": "add", "type":
+  "text", "text": "BÁO CÁO {tuan}", "position": "top_right", "w": 3, "h": 0.5, "fill": "#1774D2", "color":
+  "auto"}, {"op": "update", "id": "title", "color": "auto"}, {"op": "delete", "id": "…"}]}`;
+  `GET /api/me/agent-default?full=1` trả cả `preset` (bố cục đầy đủ).
+- Logo / ảnh trong phần tử: path trong kho `backgrounds` (`shared/logo/…` hoặc `users/<id>/logo/…`).
+- Bộ nhận diện công ty: `GET /api/brand` (màu, font, logo chung); quản trị sửa bằng `PUT /api/admin/brand`.
+- Nhập mẫu từ PowerPoint: `POST /api/design/import?slide=1&photo=1` (thân = file .pptx) → ảnh nền, phần tử,
+  `image_box` (vùng ảnh hiện trường).
+
 ## Cách nhanh nhất: dòng lệnh (agent có máy / terminal riêng)
 
 Không cần tự viết code gọi API — tải một file Python (chỉ thư viện chuẩn, Python 3.8+):
@@ -91,7 +109,8 @@ lỗi → `{"ok": false, "error": "…"}` và mã thoát 1. Tuỳ chọn khác: 
 `https://talent.goldenasia.vn/pptx/mcp` — ứng dụng tự mở trang đăng nhập AutoPPTX (OAuth 2.1 + PKCE,
 đăng ký client tự động). Công cụ: `autopptx_check_link`, `autopptx_export_from_link` (ảnh từ link Drive /
 OneDrive), `autopptx_job_status` (trả `download_url` tải không cần đăng nhập, hết hạn sau 24 giờ),
-`autopptx_check_file_names`, `autopptx_list_presets`, `autopptx_list_filters`… Cũng nhận header
+`autopptx_check_file_names`, `autopptx_list_presets`, `autopptx_list_filters`, `autopptx_design` (thiết kế
+slide: thêm chữ / hình / logo, đổi vị trí, màu)… Cũng nhận header
 `Authorization: Bearer apk_…`.
 
 **MCP trên máy** (Claude Desktop, Claude Code…) dùng `mcp/autopptx_mcp.py` trong mã nguồn AutoPPTX:
