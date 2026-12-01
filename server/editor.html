@@ -1691,11 +1691,37 @@ function runExport(title, files){
     } catch(e){ const i = st.findIndex(x => x.s === 'run'); if (i >= 0){ st[i].d = ''; st[i].html = `<span class="err">${esc(e.message)}</span>`; } paint(); $('#xClose').disabled = false; $('#xCancel').classList.add('hidden'); ov.classList.remove('hidden'); }
   })();
 }
-$('#bJobs').onclick = async () => {
-  const d = await api('/jobs'); const ST = {uploading: 'Đang tải ảnh', queued: 'Đang chờ', running: 'Đang xuất', done: 'Xong', failed: 'Lỗi', cancelled: 'Đã huỷ'};
-  modal('Lần xuất gần đây', d.jobs.length ? d.jobs.map(j => `<div style="display:flex;gap:10px;padding:10px;background:var(--input);border-radius:9px;align-items:flex-start"><div style="flex:1;min-width:0"><b>${esc(j.title)}</b><div class="tiny muted">${fmtT(j.created_at)} · ${j.photos} ảnh · ${ST[j.state] || j.state}${j.state !== 'done' ? ' · ' + esc(j.msg) : ''}</div>
-    ${j.state === 'done' ? `<div class="small">${(j.files || []).map(f => `<a href="api/jobs/${j.id}/files/${encodeURIComponent(f.name)}">${esc(f.name)}</a> <span class="muted">(${fmtB(f.size)})</span>`).join('<br>')}</div>` : ''}</div></div>`).join('') + '<p class="tiny muted" style="margin:0">File kết quả giữ 1 ngày — tải về máy sớm.</p>' : '<p class="muted">Chưa xuất lần nào.</p>', null, {width: 620});
-};
+$('#bJobs').onclick = () => jobsDlg();
+async function jobsDlg(){
+  let d; try { d = await api('/jobs'); } catch(e){ return toast(e.message); }
+  const ST = {uploading: 'Đang tải ảnh', queued: 'Đang chờ', running: 'Đang xuất', done: 'Xong', failed: 'Lỗi', cancelled: 'Đã huỷ'};
+  const admin = ['admin', 'super_admin'].includes(S.me.role), fin = d.jobs.filter(j => ['done', 'failed', 'cancelled'].includes(j.state));
+  const finBytes = fin.reduce((a, j) => a + (j.disk || 0), 0), allBytes = d.jobs.reduce((a, j) => a + (j.disk || 0), 0);
+  const row = j => `<div style="display:flex;gap:10px;padding:10px;background:var(--input);border-radius:9px;align-items:flex-start"><div style="flex:1;min-width:0"><b>${esc(j.title)}</b><div class="tiny muted">${fmtT(j.created_at)} · ${j.photos} ảnh · ${ST[j.state] || j.state} · chiếm ${fmtB(j.disk || 0)}${j.state !== 'done' ? ' · ' + esc(j.msg) : ''}</div>
+    ${j.state === 'done' ? `<div class="small">${(j.files || []).map(f => `<a href="api/jobs/${j.id}/files/${encodeURIComponent(f.name)}">${esc(f.name)}</a> <span class="muted">(${fmtB(f.size)})</span>`).join('<br>')}</div>` : ''}</div>
+    ${['queued', 'running'].includes(j.state) ? '' : `<button class="btn sm danger" data-deljob="${j.id}" data-t="${esc(j.title)}" title="Xoá hẳn file của lần xuất này khỏi máy chủ">Xoá</button>`}</div>`;
+  const body = (d.jobs.length ? d.jobs.map(row).join('') : '<p class="muted">Chưa xuất lần nào.</p>') +
+    `<p class="tiny muted" style="margin:0">Lần xuất của bạn đang chiếm ${fmtB(allBytes)} trên máy chủ. File kết quả tự xoá sau 1 ngày — tải về máy sớm, xoá ngay khi không cần để máy chủ không đầy.</p>` +
+    (admin ? '<div id="storBox" class="tiny muted">Đang đọc dung lượng máy chủ…</div>' : '');
+  const btns = [['Đóng', 'btn', null]];
+  if (fin.length) btns.unshift([`Xoá ${fin.length} lần đã xong (${fmtB(finBytes)})`, 'btn danger', 'mine']);
+  if (admin) btns.unshift(['Dọn cả máy chủ…', 'btn danger', 'all']);
+  const act = await modal('Lần xuất gần đây', body, btns, {width: 640, onOpen: ov => {
+    ov.querySelectorAll('[data-deljob]').forEach(b => b.onclick = async () => {
+      if (!(await modal('Xoá lần xuất', `Xoá hẳn «${esc(b.dataset.t)}» khỏi máy chủ? Link tải của lần xuất này sẽ hết dùng được. Không khôi phục được.`, [['Huỷ', 'btn', false], ['Xoá', 'btn danger', true]]))) return;
+      try { const r = await api('/jobs/' + b.dataset.deljob, {method: 'DELETE'}); toast(`Đã xoá, giải phóng ${fmtB(r.freed || 0)}.`); } catch(e){ toast(e.message); }
+      ov.remove(); jobsDlg();
+    });
+    if (admin) api('/admin/storage').then(s2 => { const el = ov.querySelector('#storBox'); if (el) el.innerHTML = `Máy chủ: còn trống <b>${fmtB(s2.disk_free)}</b> / ${fmtB(s2.disk_total)} · lần xuất của mọi người ${fmtB(s2.jobs)} (${s2.jobs_finished} lần đã xong) · ảnh tạm từ link ${fmtB(s2.link_cache)} · kho nền/avatar ${fmtB(s2.store)}`; }).catch(() => {});
+  }});
+  if (act === 'mine' || act === 'all'){
+    const msg = act === 'all' ? 'Xoá MỌI lần xuất đã xong / lỗi / huỷ của <b>tất cả mọi người</b> và ảnh tạm tải từ link Drive / OneDrive? Lần đang xuất không bị ảnh hưởng. Link tải cũ sẽ hết dùng được. Không khôi phục được.'
+      : `Xoá ${fin.length} lần xuất đã xong / lỗi / huỷ của bạn (${fmtB(finBytes)})? Link tải của chúng sẽ hết dùng được. Không khôi phục được.`;
+    if (!(await modal('Xác nhận xoá', msg, [['Huỷ', 'btn', false], ['Xoá', 'btn danger', true]]))) return;
+    try { const r = await api('/jobs/cleanup', {method: 'POST', json: {all: act === 'all'}}); toast(r.msg + (r.disk_free ? ` Máy chủ còn trống ${fmtB(r.disk_free)}.` : '')); } catch(e){ toast(e.message); }
+    jobsDlg();
+  }
+}
 
 // ═══════════════════════ khởi động ═══════════════════════
 document.addEventListener('dragover', e => e.preventDefault());

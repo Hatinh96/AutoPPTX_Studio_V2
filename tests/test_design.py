@@ -218,6 +218,60 @@ class DesignServerTest(T.RemoteMcpTest):
         st, init = self.req('POST', '/mcp', at, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})
         self.assertIn('XÁC NHẬN MỘT LẦN', init['result']['instructions'])
 
+    def test_backgrounds_preview_for_ai(self):
+        """AI xem được ảnh nền: độ sáng, màu chủ đạo, ảnh thu nhỏ — để gợi ý «nền sáng hơn»."""
+        import base64
+        import json as _j
+        for name, col in (('toi.png', (12, 30, 90)), ('sang.png', (245, 240, 225))):
+            st, _ = self.req('PUT', f'/api/files/backgrounds/shared/{name}', self.admin, png(320, 180, col))
+            self.assertEqual(st, 200)
+        _, tok = self.full_connect()
+        d = self.mcp(tok['access_token'], 'tools/call', {'name': 'autopptx_list_backgrounds', 'arguments': {}})
+        content = d['result']['content']
+        info = _j.loads(content[0]['text'])
+        by = {i['path']: i for i in info['items']}
+        self.assertEqual((by['shared/toi.png']['brightness'], by['shared/sang.png']['brightness']), ('tối', 'sáng'))
+        self.assertIn('xanh dương đậm', by['shared/toi.png']['colors'])
+        self.assertEqual(by['shared/toi.png']['text_color'], '#FFFFFF')
+        imgs = [c for c in content if c['type'] == 'image']
+        self.assertEqual(len(imgs), len(info['items']))
+        self.assertEqual(base64.b64decode(imgs[0]['data'])[:3], b'\xff\xd8\xff')
+
+    def test_delete_jobs_free_disk(self):
+        """Xoá lần xuất: từng cái, hàng loạt của mình, quản trị dọn cả máy chủ; AI xoá giúp."""
+        _, tok = self.full_connect()
+        at = tok['access_token']
+        ids = []
+        for t in ('Xoá 1', 'Xoá 2', 'Xoá 3'):
+            err, out = self.tool(at, 'autopptx_export_from_link', {
+                'link': 'https://drive.google.com/drive/folders/abc', 'title': t})
+            self.assertFalse(err, out)
+            t0 = time.time()
+            while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+                err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+            ids.append(out['job_id'])
+        st, d = self.req('GET', '/api/jobs', at)
+        mine = {j['id']: j for j in d['jobs']}
+        self.assertGreater(mine[ids[0]]['disk'], 0)
+        # xoá từng lần trên web (cùng tài khoản đã kết nối AI)
+        sess = self.login('agent@x.vn', 'agentpass1')
+        st, r = self.req('DELETE', f'/api/jobs/{ids[0]}', sess)
+        self.assertEqual((st, r['freed'] > 0), (200, True))
+        err, r = self.tool(at, 'autopptx_delete_jobs', {'job_id': ids[1]})
+        self.assertFalse(err, r)
+        st, r = self.req('POST', '/api/jobs/cleanup', sess, {'all': True})       # người thường: chỉ của mình
+        self.assertEqual((st, r['deleted']), (200, 1))
+        st, d = self.req('GET', '/api/jobs', at)
+        self.assertFalse({j['id'] for j in d['jobs']} & set(ids))
+        self.assertFalse(any(os.path.isdir(self.S.job_dir(i)) for i in ids))
+        st, s = self.req('GET', '/api/admin/storage', self.admin)
+        self.assertEqual(st, 200)
+        self.assertIn('disk_free', s)
+        st, _ = self.req('GET', '/api/admin/storage', sess)
+        self.assertEqual(st, 403)
+        st, r = self.req('POST', '/api/jobs/cleanup', self.admin, {'all': True})
+        self.assertEqual(st, 200, r)
+
     def test_import_endpoint(self):
         from pptx import Presentation
         from pptx.util import Inches

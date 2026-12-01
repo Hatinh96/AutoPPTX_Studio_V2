@@ -793,6 +793,81 @@ def exif_sample(st):
             st['exif_done'].set()
 
 
+BG_PREVIEW_MAX = 24            # số ảnh nền / logo gửi kèm ảnh thu nhỏ cho AI
+_bg_info = {}
+
+
+def _color_name(rgb):
+    """Tên màu tiếng Việt gần đúng của một màu RGB."""
+    import colorsys
+    r, g, b = (c / 255 for c in rgb[:3])
+    h, s_, v = colorsys.rgb_to_hsv(r, g, b)
+    if v < 0.18:
+        return 'đen'
+    if s_ < 0.15:
+        return 'trắng' if v > 0.88 else ('xám nhạt' if v > 0.6 else 'xám đậm')
+    hd = h * 360
+    name = ('đỏ' if hd < 15 or hd >= 345 else 'cam' if hd < 45 else 'vàng' if hd < 70 else 'xanh lá' if hd < 165
+            else 'xanh ngọc' if hd < 195 else 'xanh dương' if hd < 255 else 'tím' if hd < 290 else 'hồng')
+    return name + (' đậm' if v < 0.45 else ' nhạt' if v > 0.85 and s_ < 0.45 else '')
+
+
+def bg_info(path):
+    """Độ sáng, màu chủ đạo, màu chữ nên dùng + ảnh thu nhỏ (base64 JPEG) của một ảnh nền — có bộ nhớ đệm."""
+    try:
+        key = (path, os.path.getmtime(path))
+    except OSError:
+        return {'error': 'không còn file'}
+    if key in _bg_info:
+        return _bg_info[key]
+    out = {}
+    try:
+        im = ImageOps.exif_transpose(Image.open(path)).convert('RGB')
+        sm = im.resize((64, 36))
+        raw = sm.tobytes()
+        px = [tuple(raw[i:i + 3]) for i in range(0, len(raw), 3)]
+        avg = tuple(sum(c[i] for c in px) / len(px) for i in range(3))
+        lum = sum(0.2126 * _d_lin(c[0]) + 0.7152 * _d_lin(c[1]) + 0.0722 * _d_lin(c[2]) for c in px) / len(px)
+        q = sm.quantize(colors=3)
+        pal = q.getpalette()[:9]
+        counts = sorted(q.getcolors(), reverse=True)
+        main = [_color_name(pal[i * 3:i * 3 + 3]) for _, i in counts]
+        # mảng tối (vd khung xanh đậm bên trái): chiếm bao nhiêu, nằm ở đâu
+        W, H = sm.size
+        dark = [(k % W, k // W) for k, c in enumerate(px)
+                if 0.2126 * _d_lin(c[0]) + 0.7152 * _d_lin(c[1]) + 0.0722 * _d_lin(c[2]) < 0.12]
+        share = len(dark) / len(px)
+        where = ''
+        if 0.08 <= share <= 0.92:
+            cx = sum(d[0] for d in dark) / len(dark) / W
+            cy = sum(d[1] for d in dark) / len(dark) / H
+            where = ('bên trái' if cx < 0.38 else 'bên phải' if cx > 0.62 else
+                     'phía trên' if cy < 0.38 else 'phía dưới' if cy > 0.62 else 'ở giữa')
+        out = {'brightness': 'sáng' if lum > 0.55 else 'tối' if lum < 0.2 else 'vừa',
+               'brightness_pct': round(lum * 100),
+               'dark_area': (f'mảng tối chiếm {round(share * 100)}% {where}'.strip() if where
+                             else 'gần như toàn bộ tối' if share > 0.92 else 'không có mảng tối'),
+               'colors': list(dict.fromkeys(main)),
+               'text_color': '#111827' if lum > 0.179 else '#FFFFFF',
+               'size': f'{im.width}x{im.height}'}
+        th = im.copy()
+        th.thumbnail((320, 180))
+        b = io.BytesIO()
+        th.save(b, 'JPEG', quality=70)
+        out['thumb'] = base64.b64encode(b.getvalue()).decode()
+    except Exception as e:
+        out = {'error': type(e).__name__}
+    if len(_bg_info) > 300:
+        _bg_info.clear()
+    _bg_info[key] = out
+    return out
+
+
+def _d_lin(c):
+    c = c / 255
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
 def exif_summary(ex):
     """Tóm tắt GPS / ngày chụp cho AI đọc lại người dùng."""
     ex = ex or {}
@@ -826,6 +901,35 @@ def warm_sources():
 def link_workdir(link):
     """Thư mục tạm giải nén file nén của 1 link — «kiểm tra» rồi «xuất» chỉ tải 1 lần."""
     return os.path.join(DATA, 'linkcache', hashlib.sha256(link.strip().encode('utf-8')).hexdigest()[:24])
+
+
+def dir_bytes(path):
+    """Tổng dung lượng thư mục (byte)."""
+    n = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                n += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return n
+
+
+FINISHED = ('done', 'failed', 'cancelled')
+
+
+def delete_jobs(con, rows):
+    """Xoá hẳn lần xuất (file kết quả + ảnh + dòng CSDL). Trả (số lần, byte giải phóng)."""
+    freed, n = 0, 0
+    for r in rows:
+        d = job_dir(r['id'])
+        freed += dir_bytes(d)
+        shutil.rmtree(d, ignore_errors=True)
+        with _write_lock:
+            con.execute('DELETE FROM jobs WHERE id=?', (r['id'],))
+            con.commit()
+        n += 1
+    return n, freed
 
 
 def clean_link_cache():
@@ -971,6 +1075,7 @@ def job_public(r, with_result=True):
     if r['state'] in ('done', 'failed', 'cancelled') and r['finished_ts']:
         d['expires_ts'] = r['finished_ts'] + JOB_KEEP_HOURS * 3600
     d['meta'] = job_meta(r['id'])
+    d['disk'] = dir_bytes(job_dir(r['id']))
     return d
 
 
@@ -1304,7 +1409,10 @@ REMOTE_TOOLS = [
      _O(), 'mt_whoami'),
     ('autopptx_list_presets', 'Danh sách mẫu slide (id dùng cho preset_id, vd builtin:SALESKIT).',
      _O(), 'mt_presets'),
-    ('autopptx_list_backgrounds', 'Danh sách ảnh nền slide (path dùng cho background).', _O(), 'mt_backgrounds'),
+    ('autopptx_list_backgrounds',
+     'Ảnh nền slide + logo trong kho, KÈM ẢNH THU NHỎ để xem: path (dùng cho background / src của logo), '
+     'độ sáng (sáng / vừa / tối), màu chủ đạo, màu chữ nên dùng. Dùng để gợi ý nền theo ý người dùng '
+     '(vd «nền sáng hơn», «nền màu vàng»).', _O(), 'mt_backgrounds'),
     ('autopptx_list_filters', 'Kênh / tỉnh / quận có trong FILE TỔNG (giá trị cho channel, city, district).',
      _O(), 'mt_filters'),
     ('autopptx_check_link',
@@ -1393,6 +1501,11 @@ REMOTE_TOOLS = [
     ('autopptx_list_jobs', '20 lần xuất gần nhất của tài khoản (kèm link tải nếu còn hạn).', _O(), 'mt_list_jobs'),
     ('autopptx_cancel_job', 'Huỷ lần xuất đang lấy ảnh / chờ / chạy.',
      _O(['job_id'], job_id=_T('job_id')), 'mt_cancel'),
+    ('autopptx_delete_jobs',
+     'XOÁ HẲN file kết quả của lần xuất đã xong để giải phóng bộ nhớ máy chủ (link tải sẽ hết dùng được). '
+     'Chỉ gọi khi người dùng yêu cầu xoá, sau khi họ đã tải file về.',
+     _O(job_id=_T('Xoá một lần xuất (job_id)'),
+        all_finished=_B('true = xoá mọi lần xuất đã xong / lỗi / huỷ của người dùng này')), 'mt_delete_jobs'),
 ]
 REMOTE_TOOLS_BY_NAME = {t[0]: t for t in REMOTE_TOOLS}
 
@@ -2333,6 +2446,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.job_create(con, u)
         if rest == '/zip' and m == 'GET':
             return self.jobs_zip(con, u, q)
+        if rest == '/cleanup' and m == 'POST':
+            return self.jobs_cleanup(con, u, is_admin)
         mm = re.match(r'^/([a-z0-9]{16})(/.*)?$', rest)
         if not mm:
             raise ApiError(404, 'Không có lần xuất này.')
@@ -2362,11 +2477,13 @@ class Handler(BaseHTTPRequestHandler):
         if sub == '' and m == 'DELETE':
             if r['state'] in ('queued', 'running'):
                 raise ApiError(400, 'Huỷ lần xuất trước khi xoá.')
-            shutil.rmtree(d, ignore_errors=True)
+            if r['state'] == 'uploading' and time.time() - (r['created_ts'] or 0) < 3600 and jid in _link_busy:
+                raise ApiError(400, 'Lần xuất đang lấy ảnh từ link — huỷ trước khi xoá.')
+            n, freed = delete_jobs(con, [r])
             with _write_lock:
-                con.execute('DELETE FROM jobs WHERE id=?', (jid,))
+                audit(con, u['id'], 'delete-job', f'{jid} · {r["title"]} · {freed // 1048576} MB')
                 con.commit()
-            return self.send_json({'ok': True})
+            return self.send_json({'ok': True, 'freed': freed})
         if sub == '/link' and m == 'POST':
             if r['state'] != 'uploading' or r['photos'] or jid in _link_busy:
                 raise ApiError(400, 'Chỉ lấy ảnh từ link cho lần xuất mới tạo, chưa có ảnh.')
@@ -2600,6 +2717,40 @@ class Handler(BaseHTTPRequestHandler):
             con.commit()
         self.send_json({'ok': True, 'id': jid, 'excel': self.excel_public(row),
                         'max_gb': JOB_MAX_GB})
+
+    def jobs_cleanup(self, con, u, is_admin):
+        """Xoá mọi lần xuất ĐÃ XONG / lỗi / huỷ (và lần tải ảnh bỏ dở > 1 giờ) để giải phóng ổ đĩa.
+        all=true (quản trị): của mọi người + bộ nhớ tạm ảnh từ link Drive / OneDrive."""
+        d = self.read_json()
+        every = bool(d.get('all')) and is_admin
+        old = time.time() - 3600
+        q = ("SELECT id, title FROM jobs WHERE (state IN ('done','failed','cancelled') OR "
+             "(state='uploading' AND created_ts < ?))")
+        rows = con.execute(q, (old,)).fetchall() if every else \
+            con.execute(q + ' AND user_id=?', (old, u['id'])).fetchall()
+        rows = [r for r in rows if r['id'] not in _link_busy]
+        n, freed = delete_jobs(con, rows)
+        cache = 0
+        if every and d.get('link_cache', True):
+            root = os.path.join(DATA, 'linkcache')
+            busy = {link_workdir(k) for k, v in list(_link_lists.items()) if v.get('state') == 'preparing'}
+            for name in (os.listdir(root) if os.path.isdir(root) else []):
+                path = os.path.join(root, name)
+                if path in busy:
+                    continue
+                cache += dir_bytes(path)
+                shutil.rmtree(path, ignore_errors=True)
+            with _link_lists_lock:
+                for k in [k for k, v in _link_lists.items() if v.get('state') != 'preparing']:
+                    _link_lists.pop(k, None)
+        with _write_lock:
+            audit(con, u['id'], 'cleanup-jobs', f'{"tất cả" if every else "của tôi"}: {n} lần xuất · '
+                                                f'{(freed + cache) // 1048576} MB')
+            con.commit()
+        du = shutil.disk_usage(DATA)
+        return self.send_json({'ok': True, 'deleted': n, 'freed': freed + cache, 'link_cache': cache,
+                               'disk_free': du.free, 'disk_total': du.total,
+                               'msg': f'Đã xoá {n} lần xuất, giải phóng {round((freed + cache) / 1048576)} MB.'})
 
     def jobs_zip(self, con, u, q):
         """Tải nhiều kết quả còn hạn thành một .zip (ghi luồng, không nén lại PPTX)."""
@@ -3426,8 +3577,26 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         return self.loop('GET', '/presets').get('presets', [])
 
     def mt_backgrounds(self, a):
-        return [{'path': f['path'], 'scope': 'chung' if f['path'].startswith('shared/') else 'của tôi'}
-                for f in self.loop('GET', '/manifest/backgrounds').get('files', [])]
+        files = self.loop('GET', '/manifest/backgrounds').get('files', [])
+        dflt = agent_default(self._mcp_con, self._mcp_uid) if getattr(self, '_mcp_uid', None) else None
+        cur = (dflt or {}).get('background') or ''
+        items, content = [], []
+        for n, f in enumerate(files[:BG_PREVIEW_MAX], 1):
+            rel = f['path']
+            info = bg_info(store_path('backgrounds', rel))
+            items.append({'no': n, 'path': rel, 'name': os.path.basename(rel) if len(os.path.basename(rel)) <= 40
+                          else os.path.basename(rel)[:18] + '…' + os.path.splitext(rel)[1],
+                          'kind': 'logo' if '/logo/' in rel else 'nền',
+                          'scope': 'chung' if rel.startswith('shared/') else 'của tôi',
+                          'in_use': rel == cur, **{k: v for k, v in info.items() if k != 'thumb'}})
+            if info.get('thumb'):
+                content += [{'type': 'text', 'text': f"#{n} · {rel}{' (đang dùng)' if rel == cur else ''}"},
+                            {'type': 'image', 'data': info['thumb'], 'mimeType': 'image/jpeg'}]
+        head = {'current_background': cur or 'nền trắng', 'items': items,
+                'more': max(0, len(files) - BG_PREVIEW_MAX),
+                'how': 'Ảnh thu nhỏ bên dưới theo số #. Gợi ý nền theo độ sáng / màu người dùng muốn; '
+                       'truyền path vào background (export / save_default) hoặc src (logo trong autopptx_design).'}
+        return {'_content': [{'type': 'text', 'text': json.dumps(head, ensure_ascii=False, indent=1)}] + content}
 
     def mt_filters(self, a):
         d = self.loop('GET', '/excel/fields')
@@ -3659,6 +3828,12 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
     def mt_feature(self, a):
         return self.loop('POST', '/feedback', {'text': a.get('description')})
 
+    def mt_delete_jobs(self, a):
+        if a.get('all_finished'):
+            return self.loop('POST', '/jobs/cleanup', {})
+        r = self.loop('DELETE', f'/jobs/{self._jid(a)}')
+        return {'ok': True, 'freed_mb': round((r.get('freed') or 0) / 1048576, 1)}
+
     def mt_cancel(self, a):
         self.loop('POST', f'/jobs/{self._jid(a)}/cancel')
         return {'ok': True}
@@ -3719,6 +3894,13 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             return self.api_agent_default(con, u, company=True, q=q)
         if p == '/brand' and m == 'PUT':
             return self.api_brand_put(con, u)
+        if p == '/storage' and m == 'GET':
+            du = shutil.disk_usage(DATA)
+            fin = con.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('done','failed','cancelled')").fetchone()[0]
+            return self.send_json({'ok': True, 'disk_total': du.total, 'disk_free': du.free,
+                                   'jobs': dir_bytes(os.path.join(DATA, 'jobs')), 'jobs_finished': fin,
+                                   'link_cache': dir_bytes(os.path.join(DATA, 'linkcache')),
+                                   'store': dir_bytes(STORE), 'keep_hours': JOB_KEEP_HOURS})
         if p == '/requests' and m == 'GET':
             rows = con.execute('SELECT f.*, u.email FROM feature_requests f LEFT JOIN users u ON u.id=f.user_id '
                                'ORDER BY f.id DESC LIMIT 200').fetchall()
