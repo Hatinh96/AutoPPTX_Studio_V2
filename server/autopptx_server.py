@@ -718,8 +718,11 @@ def link_list_async(link, wait=0.0):
             def run():
                 LF = _linkfetch()
                 try:
-                    prov, entries = LF.list_photos(link, link_workdir(link))
-                    st.update(state='ready', prov=prov, entries=entries, ts=time.time(),
+                    if hasattr(LF, 'list_photos_info'):
+                        prov, entries, info = LF.list_photos_info(link, link_workdir(link))
+                    else:
+                        (prov, entries), info = LF.list_photos(link, link_workdir(link)), {}
+                    st.update(state='ready', prov=prov, entries=entries, ts=time.time(), info=info,
                               exif={'state': 'checking'}, exif_done=threading.Event())
                     threading.Thread(target=exif_sample, args=(st,), daemon=True, name='exif').start()
                 except LF.LinkError as e:
@@ -741,9 +744,15 @@ EXIF_SAMPLE = 40               # số ảnh đọc thử EXIF mỗi link (rải 
 
 def exif_brief(head):
     """(có GPS, có ngày chụp) từ phần đầu file JPEG — tự tìm khối APP1 'Exif', không cần cả ảnh."""
+    g, date = exif_parse(head)
+    return bool(g), date
+
+
+def exif_parse(head):
+    """((lat, lon) | None, có ngày chụp) từ phần đầu file JPEG."""
     i, n = 2, len(head)
     if head[:2] != b'\xff\xd8':
-        return False, False
+        return None, False
     while i + 4 <= n:
         if head[i] != 0xFF:
             break
@@ -754,14 +763,23 @@ def exif_brief(head):
             try:
                 ex = Image.Exif()
                 ex.load(head[i + 4:i + 2 + ln])
-                g = ex.get_ifd(0x8825)
-                gps = bool(g.get(2) and g.get(4)) and any(float(v) for v in tuple(g.get(2)) + tuple(g.get(4)))
                 date = bool(ex.get_ifd(0x8769).get(36867) or ex.get(306))
+                g = ex.get_ifd(0x8825)
+                try:
+                    deg = lambda v: float(v[0]) + float(v[1]) / 60 + float(v[2]) / 3600
+                    lat, lon = deg(g[2]), deg(g[4])
+                    if str(g.get(1, 'N')).upper().startswith('S'):
+                        lat = -lat
+                    if str(g.get(3, 'E')).upper().startswith('W'):
+                        lon = -lon
+                    gps = (lat, lon) if (lat or lon) and -90 <= lat <= 90 and -180 <= lon <= 180 else None
+                except (KeyError, TypeError, ValueError, ZeroDivisionError, IndexError):
+                    gps = None
                 return gps, date
             except Exception:
-                return False, False
+                return None, False
         i += 2 + ln
-    return False, False
+    return None, False
 
 
 def exif_sample(st):
@@ -794,6 +812,48 @@ def exif_sample(st):
     finally:
         if st.get('exif_done'):
             st['exif_done'].set()
+    geo_prefetch(st)
+
+
+GEO_PREFETCH_MAX = 400          # số điểm (ô ~110 m) tra sẵn địa chỉ tối đa mỗi link
+GEO_PREFETCH_PHOTOS = 6000      # số ảnh đọc toạ độ tối đa mỗi link
+
+
+def geo_prefetch(st):
+    """Chạy nền sau khi đọc link: đọc GPS mọi ảnh JPEG (phần đầu file) rồi tra SẴN địa chỉ từng điểm.
+    Khi người dùng bấm xuất, dấu địa chỉ lấy ngay từ bộ nhớ — không còn chờ 1 giây / điểm."""
+    try:
+        LF = _linkfetch()
+        _pipeline()
+        from autopptx2 import effects as E
+        head = getattr(LF, 'fetch_head', None) or (lambda e, n=196608: LF.fetch(e)[:n])
+        jpgs = [e for e in st.get('entries') or []
+                if str(e.get('rel', '')).lower().endswith(('.jpg', '.jpeg'))][:GEO_PREFETCH_PHOTOS]
+        st['geo'] = {'state': 'reading', 'photos': len(jpgs)}
+        coords = {}
+
+        def one(e):
+            try:
+                g, _d = exif_parse(head(e))
+            except Exception:
+                g = None
+            if g:
+                coords[e['rel']] = g
+
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(6) as ex:
+            list(ex.map(one, jpgs))
+        cells = {}
+        for g in coords.values():
+            cells.setdefault(E._cell_key(*g), g)
+        todo = list(cells.values())[:GEO_PREFETCH_MAX]
+        st['geo'] = {'state': 'running', 'with_gps': len(coords), 'locations': len(cells), 'done': 0}
+        for i, g in enumerate(todo, 1):
+            E.place_name_from_coords(g[0], g[1], allow_net=True)
+            st['geo']['done'] = i
+        st['geo']['state'] = 'ready'
+    except Exception as e:
+        st['geo'] = {'state': 'error', 'msg': type(e).__name__}
 
 
 BG_PREVIEW_MAX = 24            # số ảnh nền / logo gửi kèm ảnh thu nhỏ cho AI
@@ -869,6 +929,125 @@ def bg_info(path):
 def _d_lin(c):
     c = c / 255
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+MAX_LINKS = 20
+ROOT_LABEL = '(thư mục gốc)'
+
+
+def req_links(d, required=True):
+    """link + links (mảng hoặc chuỗi nhiều dòng) → danh sách link đã chuẩn hoá, bỏ trùng."""
+    LF = _linkfetch()
+    raw = d.get('links') or []
+    if isinstance(raw, str):
+        raw = re.split(r'[\s,;]+', raw)
+    if d.get('link'):
+        raw = [d['link']] + list(raw)
+    out = []
+    for x in raw:
+        x = str(x or '').strip()
+        if not x:
+            continue
+        try:
+            n = LF.normalize(x)
+        except LF.LinkError as e:
+            raise ApiError(400, f'{x[:80]}: {e}')
+        if n not in out:
+            out.append(n)
+    if required and not out:
+        raise ApiError(400, 'Cần link (hoặc links) ảnh Google Drive / OneDrive.')
+    if len(out) > MAX_LINKS:
+        raise ApiError(400, f'Tối đa {MAX_LINKS} link một lần.')
+    return out
+
+
+def _merge_exif(items):
+    items = [x or {} for x in items]
+    if any(x.get('state') == 'checking' for x in items):
+        return {'state': 'checking'}
+    ready = [x for x in items if x.get('state') == 'ready']
+    if not ready:
+        return items[0] if items else {}
+    out = {'state': 'ready', 'no_gps_examples': []}
+    for k in ('checked', 'jpg_total', 'other_total', 'with_gps', 'with_date'):
+        out[k] = sum(x.get(k) or 0 for x in ready)
+    for x in ready:
+        out['no_gps_examples'] += x.get('no_gps_examples') or []
+    out['no_gps_examples'] = out['no_gps_examples'][:5]
+    return out
+
+
+def links_state(links, wait):
+    """Đọc (song song, có bộ nhớ) nhiều link → ảnh gộp. Nhiều link: thêm thư mục «Link 1/», «Link 2/»…"""
+    sts = [link_list_async(l, 0) for l in links]
+    end = time.time() + wait
+    for st in sts:
+        st['done'].wait(max(0.0, end - time.time()))
+    for i, st in enumerate(sts, 1):
+        if st['state'] == 'error':
+            return {'state': 'error', 'error': (f'Link {i}: ' if len(sts) > 1 else '') + st['error']}
+    if any(st['state'] != 'ready' for st in sts):
+        return {'state': 'preparing', 'ready': sum(st['state'] == 'ready' for st in sts), 'total': len(sts)}
+    if len(sts) == 1:
+        entries = sts[0]['entries']
+    else:
+        entries = [{**e, 'rel': f'Link {i}/' + e['rel']} for i, st in enumerate(sts, 1) for e in st['entries']]
+    info = {k: sum((st.get('info') or {}).get(k, 0) for st in sts) for k in ('folders', 'skipped_deep')}
+    return {'state': 'ready', 'prov': ','.join(dict.fromkeys(st['prov'] for st in sts)), 'entries': entries,
+            'info': info, 'exif': _merge_exif([st.get('exif') for st in sts]), 'sts': sts}
+
+
+def branch_base(rels):
+    """Các lớp thư mục mà MỌI ảnh cùng nằm trong (vd «Tuần 48/») — plan là tầng phân nhánh ngay dưới."""
+    parts = [r.split('/') for r in rels]
+    base = []
+    while parts:
+        k = len(base)
+        if any(len(p) <= k + 1 for p in parts):
+            break
+        heads = {p[k] for p in parts}
+        if len(heads) != 1:
+            break
+        base.append(heads.pop())
+    return '/'.join(base) + '/' if base else ''
+
+
+def folder_summary(rels, limit=300):
+    """Plan / thư mục con (tầng phân nhánh đầu tiên): số ảnh, số mã, số thư mục con bên trong."""
+    P = _pipeline()
+    base = branch_base(rels)
+    groups = {}
+    for r in rels:
+        rest = r[len(base):]
+        top = rest.split('/', 1)[0] if '/' in rest else ''
+        groups.setdefault(top, []).append(r)
+    out = []
+    for top in sorted(groups, key=lambda t: (t == '', t.casefold())):
+        rs = groups[top]
+        subs = {x[len(base) + len(top) + 1:].split('/', 1)[0] for x in rs
+                if top and '/' in x[len(base) + len(top) + 1:]}
+        out.append({'folder': top or ROOT_LABEL, 'photos': len(rs), 'codes': len(P.group_names(rs)),
+                    'subfolders': len(subs)})
+    return {'base': base.rstrip('/'), 'count': len(out), 'folders': out[:limit], 'more': max(0, len(out) - limit)}
+
+
+def filter_folders(entries, folders):
+    """Chỉ giữ ảnh trong các thư mục / plan đã chọn (tên như folder_summary, hoặc đường dẫn đầy đủ)."""
+    norm = lambda x: unicodedata.normalize('NFC', str(x)).strip().strip('/').casefold()
+    want = [norm(f) for f in folders or [] if str(f).strip()]
+    if not want:
+        return entries
+    base = branch_base([e['rel'] for e in entries])
+    root = norm(ROOT_LABEL)
+    out = []
+    for e in entries:
+        full = norm(e['rel'])
+        rest = norm(e['rel'][len(base):])
+        for w in want:
+            if (w == root and '/' not in rest) or rest.startswith(w + '/') or full.startswith(w + '/'):
+                out.append(e)
+                break
+    return out
 
 
 def exif_summary(ex):
@@ -979,7 +1158,7 @@ def filter_entries_by_codes(con, uid, entries, codes):
     return keep
 
 
-def link_import(jid, link, start, codes=None):
+def link_import(jid, links, start, codes=None, folders=None):
     """Chạy nền: đọc thư mục chia sẻ → tải ảnh vào job → (tuỳ chọn) đưa vào hàng đợi xuất."""
     from concurrent.futures import ThreadPoolExecutor
     LF = _linkfetch()
@@ -1002,9 +1181,20 @@ def link_import(jid, link, start, codes=None):
 
     try:
         update('UPDATE jobs SET msg=? WHERE id=?', ('Đang đọc danh sách ảnh trong link…', jid))
-        prov, entries = LF.list_photos(link, link_workdir(link))
+        if isinstance(links, str):
+            links = [links]
+        stt = links_state(links, 3600)
+        if stt['state'] == 'error':
+            return fail(stt['error'])
+        if stt['state'] != 'ready':
+            return fail('Đọc link quá lâu — gửi link nhỏ hơn hoặc chia thành nhiều link.')
+        prov, entries = stt['prov'], list(stt['entries'])
         if not entries:
             return fail('Không có ảnh .jpg/.png/.webp trong link (kể cả thư mục con).')
+        if folders:
+            entries = filter_folders(entries, folders)
+            if not entries:
+                return fail('Không có ảnh nào trong các thư mục / plan đã chọn.')
         if codes:
             r0 = con.execute('SELECT user_id FROM jobs WHERE id=?', (jid,)).fetchone()
             entries = filter_entries_by_codes(con, r0['user_id'] if r0 else None, entries, codes)
@@ -1064,7 +1254,7 @@ def link_import(jid, link, start, codes=None):
             return fail('Không tải được ảnh nào từ link: ' + '; '.join(errs[:3]))
         note = f'Đã lấy {k} ảnh từ link' + (f' (bỏ qua {len(errs)} file lỗi)' if errs else '')
         with open(os.path.join(d, 'link.json'), 'w', encoding='utf-8') as f:
-            json.dump({'link': link, 'provider': prov, 'photos': k, 'errors': errs[:200]}, f, ensure_ascii=False)
+            json.dump({'links': links, 'provider': prov, 'photos': k, 'errors': errs[:200]}, f, ensure_ascii=False)
         if start:
             update("UPDATE jobs SET photos=?, bytes=?, state='queued', msg=? WHERE id=? AND state='uploading'",
                    (k, b, note + ' — đang chờ tới lượt xuất…', jid))
@@ -1426,6 +1616,8 @@ REMOTE_MCP_INSTRUCTIONS = (
     'autopptx_get_default khi bắt đầu; người dùng nói «từ nay / mặc định…» thì autopptx_save_default. '
     'Muốn thêm chữ / logo / khung / đổi vị trí, màu trên slide (như Canva) thì dùng autopptx_design. '
     'Người dùng gửi LIST BÁN HÀNG (Excel) để so với tool / FILE TỔNG / ảnh: autopptx_compare_list. '
+    'Nhiều link (vd mỗi khu vực một link): truyền links=[…] để gộp. Link có nhiều plan / thư mục con: '
+    'autopptx_check_link trả folders — hỏi xuất chung, mỗi plan một file (split_by_folder) hay chỉ vài plan (folders). '
     'XÁC NHẬN MỘT LẦN: trước lần xuất ĐẦU TIÊN trong cuộc trò chuyện, gọi autopptx_get_default + '
     'autopptx_check_link rồi tóm tắt trong MỘT tin nhắn ngắn: số ảnh / số mã, mẫu, ảnh nền, đóng ngày giờ '
     '(bật/tắt), in địa chỉ GPS (bật/tắt + số ảnh không có GPS theo exif), mã lạ / thiếu avatar — rồi hỏi '
@@ -1454,8 +1646,13 @@ REMOTE_TOOLS = [
      _O(), 'mt_filters'),
     ('autopptx_check_link',
      'Kiểm tra link thư mục ảnh TRƯỚC khi xuất: số ảnh, số slide, mã không có trong FILE TỔNG, mã ghép gần đúng, '
-     'mã thiếu avatar, exif (bao nhiêu ảnh có GPS để in địa chỉ / có ngày chụp). Không xuất gì.',
-     _O(['link'], link=_LINK, preset_id=_T('Mẫu slide (tuỳ chọn)')), 'mt_check_link'),
+     'mã thiếu avatar, exif (bao nhiêu ảnh có GPS để in địa chỉ / có ngày chụp), folders (các plan / thư mục con: '
+     'số ảnh, số mã). Nhận nhiều link (links). Không xuất gì.',
+     _O(link=_LINK, links={'type': 'array', 'items': {'type': 'string'},
+               'description': 'NHIỀU link (thư mục / file nén) gộp chung một lần — dùng thay hoặc cùng link'},
+        folders={'type': 'array', 'items': {'type': 'string'},
+                 'description': 'Chỉ lấy các thư mục con / plan này (tên trong folders của autopptx_check_link)'},
+        preset_id=_T('Mẫu slide (tuỳ chọn)')), 'mt_check_link'),
     ('autopptx_compare_list',
      'SO SÁNH LIST BÁN HÀNG (list điểm đã bán / cần nghiệm thu) với FILE TỔNG và ảnh trong link: theo từng kênh — '
      'điểm đủ ảnh, điểm THIẾU ẢNH (cần bao nhiêu theo số màn, đang có bao nhiêu), mã KHÔNG CÓ TRONG FILE TỔNG, '
@@ -1464,7 +1661,11 @@ REMOTE_TOOLS = [
      _O(codes={'type': 'array', 'items': {'type': 'string'},
                'description': 'Mã điểm (Code_RP) trong list bán hàng, đọc từ file người dùng gửi'},
         list_link=_T('Link file Excel list bán hàng trên Google Drive / OneDrive / Google Sheets (thay cho codes)'),
-        link=_T('Link thư mục / file nén ẢNH để kiểm tra thiếu ảnh (tuỳ chọn; bỏ trống = chỉ đối chiếu mã)')),
+        link=_T('Link thư mục / file nén ẢNH để kiểm tra thiếu ảnh (tuỳ chọn; bỏ trống = chỉ đối chiếu mã)'),
+        links={'type': 'array', 'items': {'type': 'string'},
+               'description': 'NHIỀU link (thư mục / file nén) gộp chung một lần — dùng thay hoặc cùng link'},
+        folders={'type': 'array', 'items': {'type': 'string'},
+                 'description': 'Chỉ lấy các thư mục con / plan này (tên trong folders của autopptx_check_link)'},),
      'mt_compare_list'),
     ('autopptx_check_file_names',
      'Kiểm tra danh sách TÊN file ảnh (không cần ảnh): mã không có trong FILE TỔNG, mã thiếu avatar, số slide.',
@@ -1474,7 +1675,11 @@ REMOTE_TOOLS = [
     ('autopptx_export_from_link',
      'Xuất báo cáo PPTX từ link thư mục ảnh: máy chủ tự tải ảnh từ link, dựng slide (avatar, bảng thông tin, '
      'đóng dấu ngày giờ/địa điểm) và trả link tải. Chạy nền vài phút — theo dõi bằng autopptx_job_status.',
-     _O(['link', 'title'], link=_LINK,
+     _O(['title'], link=_LINK, links={'type': 'array', 'items': {'type': 'string'},
+               'description': 'NHIỀU link (thư mục / file nén) gộp chung một lần — dùng thay hoặc cùng link'},
+        folders={'type': 'array', 'items': {'type': 'string'},
+                 'description': 'Chỉ lấy các thư mục con / plan này (tên trong folders của autopptx_check_link)'},
+        split_by_folder=_B('true = MỖI PLAN / thư mục con MỘT FILE PPTX riêng (trong cùng một lần xuất)'),
         title=_T('Tên báo cáo / tên file PPTX, vd «Báo cáo CF W48»'),
         preset_id=_T('Mẫu slide từ autopptx_list_presets; bỏ trống = mẫu mặc định «Báo cáo»'),
         background=_T('path ảnh nền từ autopptx_list_backgrounds (tuỳ chọn)'),
@@ -2541,20 +2746,18 @@ class Handler(BaseHTTPRequestHandler):
         if sub == '/link' and m == 'POST':
             if r['state'] != 'uploading' or r['photos'] or jid in _link_busy:
                 raise ApiError(400, 'Chỉ lấy ảnh từ link cho lần xuất mới tạo, chưa có ảnh.')
-            body = self.read_json()
-            try:
-                link = _linkfetch().normalize(body.get('link'))
-            except _linkfetch().LinkError as e:
-                raise ApiError(400, str(e))
+            body = self.read_json_big()
+            links = req_links(body)
+            folders = [str(f) for f in (body.get('folders') or []) if str(f).strip()][:500]
             codes = body.get('codes') or []
             if isinstance(codes, str):
                 codes = re.split(r'[\s,;|]+', codes)
             codes = [str(c) for c in codes if str(c).strip()][:20000]
             _link_busy.add(jid)
             with open(os.path.join(d, 'link.json.part'), 'w', encoding='utf-8') as f:
-                json.dump({'link': link, 'codes': len(codes)}, f)
-            threading.Thread(target=link_import, args=(jid, link, body.get('start', True) is not False, codes),
-                             daemon=True, name=f'link-{jid}').start()
+                json.dump({'links': links, 'codes': len(codes), 'folders': folders}, f, ensure_ascii=False)
+            threading.Thread(target=link_import, args=(jid, links, body.get('start', True) is not False, codes,
+                                                       folders), daemon=True, name=f'link-{jid}').start()
             return self.send_json({'ok': True, 'msg': 'Đang lấy ảnh từ link…'})
         if jid in _link_busy and m in ('PUT', 'POST') and sub != '/cancel':
             raise ApiError(400, 'Đang lấy ảnh từ link — chờ xong hoặc huỷ.')
@@ -2765,6 +2968,7 @@ class Handler(BaseHTTPRequestHandler):
                 'preset_name': str(d.get('preset_name') or '')[:80],
                 'out_name': safe + '.pptx', 'excel_name': row['file_name'], 'user': u['email'],
                 'output': 'images' if str(d.get('output') or '').lower() in ('images', 'image', 'anh', 'ảnh') else 'pptx',
+                'split_by_folder': bool(d.get('split_by_folder')),
                 'row_overrides': row_overrides}
         with open(os.path.join(jd, 'job.json'), 'w', encoding='utf-8') as f:
             json.dump(spec, f, ensure_ascii=False)
@@ -3075,23 +3279,19 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, 'Cần codes (danh sách Code_RP trong list bán hàng) hoặc list_link (file Excel).')
             list_rows = [{'Code_RP': c} for c in codes]
         groups, photos_state = {}, 'none'
-        if d.get('link'):
-            LF = _linkfetch()
-            try:
-                link = LF.normalize(d.get('link'))
-            except LF.LinkError as e:
-                raise ApiError(400, str(e))
+        links = req_links(d, required=False)
+        if links:
             try:
                 wait = max(0.0, min(600.0, float(d.get('wait', 600))))
             except (TypeError, ValueError):
                 wait = 600.0
-            st = link_list_async(link, wait)
+            st = links_state(links, wait)
             if st['state'] == 'error':
                 raise ApiError(400, st['error'])
             if st['state'] != 'ready':
                 return self.send_json({'ok': True, 'state': 'preparing',
                                        'msg': 'Đang tải / giải nén ảnh trong link — gọi lại sau khoảng 10 giây.'})
-            groups = P.group_names([e['rel'] for e in st['entries']])
+            groups = P.group_names([e['rel'] for e in filter_folders(st['entries'], d.get('folders'))])
             photos_state = 'checked'
         ex = src.excel
         master = ex.by_code(None)
@@ -3099,8 +3299,8 @@ class Handler(BaseHTTPRequestHandler):
         off = {}
         for r in getattr(ex, 'off_rows', None) or []:
             off.setdefault(str(r.get('Code_RP') or '').strip().upper(), r)
-        rep_ = compare_list_with_master(list_rows, master, groups, merged, check_images=bool(groups) or
-                                        bool(d.get('link')), off_by_code=off)
+        rep_ = compare_list_with_master(list_rows, master, groups, merged, check_images=bool(links),
+                                        off_by_code=off)
         in_list = set()
         for r in rep_['rows']:
             in_list.add(r['code'].upper())
@@ -3246,27 +3446,27 @@ class Handler(BaseHTTPRequestHandler):
     # ── lấy ảnh từ link ──
     def api_link_list(self):
         """wait (giây, mặc định 600): chờ đọc xong; hết giờ → state=preparing, gọi lại sau."""
-        d = self.read_json()
-        LF = _linkfetch()
-        try:
-            link = LF.normalize(d.get('link'))
-        except LF.LinkError as e:
-            raise ApiError(400, str(e))
+        d = self.read_json_big()
+        links = req_links(d)
         try:
             wait = max(0.0, min(600.0, float(d.get('wait', 600))))
         except (TypeError, ValueError):
             wait = 600.0
-        st = link_list_async(link, wait)
+        st = links_state(links, wait)
         if st['state'] == 'error':
             raise ApiError(400, st['error'])
         if st['state'] != 'ready':
             return self.send_json({'ok': True, 'state': 'preparing',
-                                   'msg': 'Đang tải / giải nén ảnh trong link — gọi lại sau khoảng 10 giây.'})
+                                   'msg': (f'Đã đọc {st["ready"]}/{st["total"]} link. ' if st['total'] > 1 else '')
+                                   + 'Đang tải / giải nén ảnh trong link — gọi lại sau khoảng 10 giây.'})
         entries = st['entries']
-        return self.send_json({'ok': True, 'state': 'ready', 'provider': st['prov'], 'count': len(entries),
-                               'files': [e['rel'] for e in entries],
+        folders = folder_summary([e['rel'] for e in entries])
+        if d.get('folders'):
+            entries = filter_folders(entries, d['folders'])
+        return self.send_json({'ok': True, 'state': 'ready', 'provider': st['prov'], 'links': len(links),
+                               'count': len(entries), 'files': [e['rel'] for e in entries],
                                'size': sum(e.get('size') or 0 for e in entries),
-                               'exif': st.get('exif')})
+                               'folders': folders, 'info': st['info'], 'exif': st.get('exif')})
 
     def api_link_photos(self, con, u):
         """Ảnh thu nhỏ theo mã + số màn theo FILE TỔNG — để AI (nhìn được ảnh) đếm tivi, xác nhận ảnh đủ."""
@@ -3276,17 +3476,13 @@ class Handler(BaseHTTPRequestHandler):
         LF = _linkfetch()
         P = _pipeline()
         from autopptx2.datasource import screen_qty, _quantity_text
-        try:
-            link = LF.normalize(d.get('link'))
-        except LF.LinkError as e:
-            raise ApiError(400, str(e))
-        st = link_list_async(link, float(d.get('wait', 600) or 0))
+        st = links_state(req_links(d), float(d.get('wait', 600) or 0))
         if st['state'] == 'error':
             raise ApiError(400, st['error'])
         if st['state'] != 'ready':
             return self.send_json({'ok': True, 'state': 'preparing', 'groups': [],
                                    'msg': 'Đang tải / giải nén ảnh trong link — gọi lại sau khoảng 10 giây.'})
-        entries = st['entries']
+        entries = filter_folders(st['entries'], d.get('folders'))
         by_rel = {e['rel']: e for e in entries}
         groups = P.group_names(list(by_rel))
         want = [re.sub(r'\s+', '', str(c)).upper() for c in (d.get('codes') or []) if str(c).strip()]
@@ -3789,7 +3985,10 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                         'sẽ ra slide thiếu thông tin — báo người dùng sửa tên ảnh nếu cần.'}
 
     def mt_check_link(self, a):
-        lst = self.loop('POST', '/link/list', {'link': a.get('link'), 'wait': MCP_WAIT}, timeout=60)
+        body = {k: a[k] for k in ('link', 'links', 'folders') if a.get(k)}
+        if not body.get('link') and not body.get('links'):
+            raise ApiError(400, 'Cần link (hoặc links) ảnh Google Drive / OneDrive.')
+        lst = self.loop('POST', '/link/list', {**body, 'wait': MCP_WAIT}, timeout=60)
         if lst.get('state') == 'preparing':
             return {'state': 'preparing', 'msg': lst.get('msg'),
                     'next': 'Gọi lại autopptx_check_link với cùng link sau khoảng 10 giây.'}
@@ -3798,15 +3997,41 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         out.update(self._check(lst.get('files') or [], a.get('preset_id')))
         ex = lst.get('exif') or {}
         if ex.get('state') == 'checking':
-            st = _link_lists.get(_linkfetch().normalize(a.get('link')))
-            if st and st.get('exif_done'):
-                st['exif_done'].wait(4)
-                ex = st.get('exif') or ex
+            try:
+                sts = [_link_lists.get(l) for l in req_links(body)]
+                t_end = time.time() + 4
+                for st in sts:
+                    if st and st.get('exif_done'):
+                        st['exif_done'].wait(max(0.0, t_end - time.time()))
+                ex = _merge_exif([(st or {}).get('exif') for st in sts]) or ex
+            except ApiError:
+                pass
         out['exif'] = exif_summary(ex)
+        try:
+            geos = [(_link_lists.get(l) or {}).get('geo') or {} for l in req_links(body)]
+            n_loc = sum(g.get('locations') or 0 for g in geos)
+            n_done = sum(g.get('done') or 0 for g in geos)
+            if n_loc:
+                out['address_prefetch'] = {'locations': n_loc, 'done': n_done,
+                                           'note': f'Máy chủ đang tra sẵn địa chỉ {n_done}/{n_loc} điểm (~1 giây / điểm) — '
+                                                   'xuất sau khi xong thì dấu địa chỉ in ngay.'}
+        except ApiError:
+            pass
+        fs = lst.get('folders') or {}
+        out['folders'] = fs
+        out['links'] = lst.get('links')
+        info = lst.get('info') or {}
+        if info.get('skipped_deep'):
+            out['warning'] = (f'{info["skipped_deep"]} thư mục nằm sâu quá 10 cấp nên KHÔNG được đọc — báo người dùng '
+                              'gửi link thư mục con sâu hơn.')
+        if (fs.get('count') or 0) > 1:
+            out['plans_note'] = (f'Link có {fs["count"]} thư mục con / plan (tầng «{fs.get("base") or "gốc"}»). Hỏi người '
+                                 'dùng: xuất CHUNG một file, MỖI PLAN MỘT FILE (split_by_folder=true), hay CHỈ VÀI '
+                                 'plan (folders=[tên]).')
         return out
 
     def mt_compare_list(self, a):
-        body = {k: a[k] for k in ('codes', 'list_link', 'link') if a.get(k)}
+        body = {k: a[k] for k in ('codes', 'list_link', 'link', 'links', 'folders') if a.get(k)}
         if isinstance(body.get('codes'), str):
             body['codes'] = [c for c in re.split(r'[\s,;|]+', body['codes']) if c]
         body['wait'] = MCP_WAIT
@@ -3827,8 +4052,8 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         return {'photos': len(names), **self._check(names, a.get('preset_id'))}
 
     def mt_export_link(self, a):
-        if not a.get('link'):
-            raise ApiError(400, 'Cần link thư mục ảnh (Google Drive / OneDrive).')
+        if not a.get('link') and not a.get('links'):
+            raise ApiError(400, 'Cần link (hoặc links) thư mục ảnh Google Drive / OneDrive.')
         ov = {}
         for k, src in (('channel_filter', 'channel'), ('city_filter', 'city'), ('district_filter', 'district'),
                        ('n_per_slide', 'per_slide'), ('slides_per_file', 'slides_per_file')):
@@ -3839,6 +4064,7 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             if a.get(src) is not None:
                 ov.setdefault('fx', {})[k] = bool(a[src])
         body = {'title': str(a.get('title') or 'Report')[:120], 'use_default': True,
+                'split_by_folder': bool(a.get('split_by_folder')),
                 'output': 'images' if str(a.get('output') or '').lower() in ('images', 'image', 'anh', 'ảnh') else 'pptx'}
         for k in ('preset_id', 'background'):
             if a.get(k):
@@ -3863,7 +4089,8 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             body['texts'] = a['texts']
         jid = self.loop('POST', '/jobs', body)['id']
         try:
-            lb = {'link': a['link'], 'start': True}
+            lb = {k: a[k] for k in ('link', 'links', 'folders') if a.get(k)}
+            lb['start'] = True
             if a.get('codes'):
                 lb['codes'] = a['codes']
             self.loop('POST', f'/jobs/{jid}/link', lb)
@@ -3954,7 +4181,8 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         return self.loop('PATCH', '/me/agent-default', body)
 
     def mt_view_photos(self, a):
-        body = {'link': a.get('link'), 'codes': a.get('codes') or [], 'wait': MCP_WAIT,
+        body = {'link': a.get('link'), 'links': a.get('links') or [], 'folders': a.get('folders') or [],
+                'codes': a.get('codes') or [], 'wait': MCP_WAIT,
                 'max_images': a.get('max_images') or 8, 'max_per_code': a.get('max_per_code') or 3}
         if isinstance(body['codes'], str):
             body['codes'] = [c for c in re.split(r'[,;\s]+', body['codes']) if c]

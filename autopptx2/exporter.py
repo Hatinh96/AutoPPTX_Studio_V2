@@ -1423,6 +1423,9 @@ def _save_stamped_image(im, out_path):
         im.save(out_path, 'PNG')
 
 
+STAMP_WORKERS = 4                 # số luồng đóng dấu song song (PIL nhả GIL khi giải mã / nén JPEG)
+
+
 def export_stamped_images(job: ExportJob, out_dir, progress_cb=None, log_cb=None,
                         cancel=None):
     """Lưu ảnh đã đóng dấu (ngày/vị trí) — không tạo PPTX."""
@@ -1442,43 +1445,63 @@ def export_stamped_images(job: ExportJob, out_dir, progress_cb=None, log_cb=None
     total = max(1, len(items))
     log(f'Đóng dấu {len(items)} ảnh → {out_dir}')
 
-    for i, (code, path) in enumerate(items):
-        if cancel is not None and cancel.is_set():
-            rep.cancelled = True
-            log('Đã huỷ — giữ ảnh đã lưu.')
-            break
+    # khớp FILE TỔNG một lần mỗi mã; đặt tên đích trước (chạy song song không đè tên nhau)
+    rows = {}
+    for code, _p in items:
+        if code in rows:
+            continue
         row, mcode, kind = match_row(code, job.excel_by_code, merged)
+        rows[code] = row
         if kind == 'fuzzy':
             rep.fuzzy.append((code, mcode))
         elif kind == 'none' and job.excel_by_code:
             rep.unmatched.append(code)
+    plan, used = [], set()
+    for code, path in items:
+        dest_dir = os.path.join(out_dir, code)
+        base, ext = os.path.splitext(os.path.basename(path))
+        ext = ext or '.jpg'
+        out_path, n = os.path.join(dest_dir, base + ext), 2
+        while out_path in used or os.path.exists(out_path):
+            out_path = os.path.join(dest_dir, f'{base}_{n}{ext}')
+            n += 1
+        used.add(out_path)
+        plan.append((code, path, out_path))
+    for code in rows:
+        os.makedirs(os.path.join(out_dir, code), exist_ok=True)
 
+    def work(item):
+        code, path, out_path = item
+        if cancel is not None and cancel.is_set():
+            return None
         fx_img = dict(job.fx or {})
-        fx_img.update(location_fx_fields(row))
+        fx_img.update(location_fx_fields(rows[code]))
         im = FX.stamp_original(path, fx_img, allow_net=True)
         if im is None:
-            log(f'Lỗi ảnh: {os.path.basename(path)}')
-            continue
-
-        dest_dir = os.path.join(out_dir, code)
-        os.makedirs(dest_dir, exist_ok=True)
-        base, ext = os.path.splitext(os.path.basename(path))
-        if not ext:
-            ext = '.jpg'
-        out_path = os.path.join(dest_dir, base + ext)
-        if os.path.exists(out_path):
-            n = 2
-            while os.path.exists(out_path):
-                out_path = os.path.join(dest_dir, f'{base}_{n}{ext}')
-                n += 1
+            return ('err', path, 'không mở được ảnh')
         try:
             _save_stamped_image(im, out_path)
-            rep.files.append(out_path)
-            rep.slides += 1
+            return ('ok', out_path, '')
         except Exception as e:
-            log(f'Lỗi lưu {os.path.basename(path)}: {e}')
-        if progress_cb:
-            progress_cb(i + 1, total)
+            return ('err', path, str(e))
+
+    from concurrent.futures import ThreadPoolExecutor
+    workers = max(1, min(STAMP_WORKERS, os.cpu_count() or 2))
+    with ThreadPoolExecutor(workers, thread_name_prefix='stamp') as ex:
+        for i, res in enumerate(ex.map(work, plan), 1):
+            if res is None:
+                continue
+            kind, path, err = res
+            if kind == 'ok':
+                rep.files.append(path)
+                rep.slides += 1
+            else:
+                log(f'Lỗi ảnh {os.path.basename(path)}: {err}')
+            if progress_cb:
+                progress_cb(i, total)
+    if cancel is not None and cancel.is_set():
+        rep.cancelled = True
+        log('Đã huỷ — giữ ảnh đã lưu.')
 
     rep.seconds = time.time() - t0
     return rep

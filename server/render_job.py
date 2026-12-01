@@ -68,70 +68,82 @@ def main(job_dir):
         os.makedirs(out_dir, exist_ok=True)
         name = spec.get('out_name') or 'Report.pptx'
         order = os.path.join(job_dir, 'order.xlsx')
-        prep = P.prepare(
-            excel_path=os.path.join(job_dir, 'excel.xlsx'),
-            photo_dirs=[os.path.join(job_dir, 'photos')],
-            out_path=os.path.join(out_dir, name),
-            preset=spec.get('preset'),
-            avatar_dir=spec.get('avatar_dir'),
-            order_list_path=order if os.path.isfile(order) else None,
-            bg_image=spec.get('bg_image'),
-            row_overrides=spec.get('row_overrides'))
-        st['stats'] = prep.stats
-        st['total'] = prep.stats.get('slides_est', 0)
-        st['msg'] = f"{prep.stats['groups']} nhóm ảnh → khoảng {prep.stats['slides_est']} slide"
-        write(True)
+        images = spec.get('output') == 'images'
+        photos = os.path.join(job_dir, 'photos')
+        parts = split_dirs(photos) if spec.get('split_by_folder') else []
+        if len(parts) <= 1:
+            parts = [('', photos)]
 
-        def prog(done, total):
-            st['done'], st['total'] = done, total
-            st['msg'] = f'Đang dựng slide {done}/{total}'
-            write()
+        def prepare(pdir, out_name):
+            return P.prepare(
+                excel_path=os.path.join(job_dir, 'excel.xlsx'), photo_dirs=[pdir],
+                out_path=os.path.join(out_dir, out_name), preset=spec.get('preset'),
+                avatar_dir=spec.get('avatar_dir'), order_list_path=order if os.path.isfile(order) else None,
+                bg_image=spec.get('bg_image'), row_overrides=spec.get('row_overrides'))
 
-        if spec.get('output') == 'images':
-            # Chỉ ảnh gốc đã đóng dấu ngày giờ / địa chỉ (như app máy tính) → 1 file ZIP, thư mục theo mã.
-            from autopptx2 import exporter
-            import zipfile
-            st['msg'] = 'Đang đóng dấu ảnh…'
+        files, skipped = [], []
+        tot = {'slides': 0, 'groups': 0, 'seconds': 0.0, 'unmatched': [], 'fuzzy': [], 'missing_avatars': []}
+        cancelled = False
+        stem, ext = os.path.splitext(name)
+        for i, (label, pdir) in enumerate(parts, 1):
+            if cancel.is_set():
+                cancelled = True
+                break
+            head = f'Plan {i}/{len(parts)} «{label}»: ' if label else ''
+            out_name = f'{stem} - {safe_name(label)}{ext}' if label else name
+            try:
+                prep = prepare(pdir, out_name)
+            except ValueError as e:
+                if not label:
+                    raise
+                skipped.append(f'{label}: {e}')
+                log(f'Bỏ qua {label}: {e}')
+                continue
+            if i == 1 or not label:
+                st['stats'] = prep.stats
+            st['msg'] = head + f"{prep.stats['groups']} nhóm ảnh → khoảng {prep.stats['slides_est']} slide"
             write(True)
 
-            def prog_img(done, total):
+            def prog(done, total, head=head, images=images):
                 st['done'], st['total'] = done, total
-                st['msg'] = f'Đang đóng dấu ảnh {done}/{total}'
+                st['msg'] = head + (f'Đang đóng dấu ảnh {done}/{total}' if images else f'Đang dựng slide {done}/{total}')
                 write()
 
-            img_dir = os.path.join(job_dir, 'stamped')
-            rep = exporter.export_stamped_images(prep.job, img_dir, prog_img, log, cancel)
-            zpath = os.path.join(out_dir, os.path.splitext(name)[0] + '_anh.zip')
-            st['msg'] = 'Đang đóng gói ZIP…'
-            write(True)
-            with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_STORED, allowZip64=True) as z:
-                for f in rep.files:
-                    z.write(f, os.path.relpath(f, img_dir).replace(os.sep, '/'))
-            import shutil
-            shutil.rmtree(img_dir, ignore_errors=True)
-            files = [zpath] if rep.files else []
-            checklist = None
-        else:
-            rep, checklist = P.run(prep, prog, log, cancel)
-            files = [f for f in rep.files if f and os.path.isfile(f)]
-        if checklist and os.path.isfile(checklist):
-            files.append(checklist)
+            if images:
+                rep, got = stamped_zip(prep, job_dir, out_dir, os.path.splitext(out_name)[0], prog, log, cancel)
+                files += got
+            else:
+                rep, checklist = P.run(prep, prog, log, cancel)
+                files += [f for f in rep.files if f and os.path.isfile(f)]
+                if checklist and os.path.isfile(checklist):
+                    files.append(checklist)
+            tot['slides'] += rep.slides
+            tot['groups'] += rep.groups
+            tot['seconds'] += rep.seconds
+            for k in ('unmatched', 'missing_avatars'):
+                tot[k] += list(getattr(rep, k))
+            tot['fuzzy'] += [list(x) for x in rep.fuzzy]
+            if rep.cancelled:
+                cancelled = True
+                break
         st['files'] = [{'name': os.path.basename(f), 'size': os.path.getsize(f)} for f in files]
-        st['report'] = {
-            'slides': rep.slides, 'groups': rep.groups, 'seconds': round(rep.seconds, 1),
-            'unmatched': list(rep.unmatched)[:500],
-            'fuzzy': [list(x) for x in rep.fuzzy][:500],
-            'missing_avatars': list(rep.missing_avatars)[:500],
-        }
-        if rep.cancelled:
+        st['report'] = {'slides': tot['slides'], 'groups': tot['groups'], 'seconds': round(tot['seconds'], 1),
+                        'unmatched': tot['unmatched'][:500], 'fuzzy': tot['fuzzy'][:500],
+                        'missing_avatars': tot['missing_avatars'][:500]}
+        if len(parts) > 1:
+            st['report']['plans'] = len(parts) - len(skipped)
+            st['report']['plans_skipped'] = skipped[:100]
+        if cancelled:
             st['state'], st['msg'] = 'cancelled', 'Đã huỷ.'
+        elif not files:
+            st['state'] = 'failed'
+            st['msg'] = 'Không xuất được file nào' + (': ' + '; '.join(skipped[:3]) if skipped else '.')
         else:
             st['state'] = 'done'
-            st['msg'] = (f'Xong: {rep.slides} ảnh đã đóng dấu trong {rep.seconds:.0f} giây.'
-                         if spec.get('output') == 'images' else
-                         f'Xong: {rep.slides} slide trong {rep.seconds:.0f} giây.')
-            if spec.get('output') == 'images' and not rep.slides:
-                st['state'], st['msg'] = 'failed', 'Không đóng dấu được ảnh nào.'
+            what = f'{tot["slides"]} ảnh đã đóng dấu' if images else f'{tot["slides"]} slide'
+            plans = f' · {len(parts) - len(skipped)} file theo plan' if len(parts) > 1 else ''
+            st['msg'] = f'Xong: {what}{plans} trong {tot["seconds"]:.0f} giây.' + (
+                f' Bỏ qua {len(skipped)} plan không có ảnh hợp lệ.' if skipped else '')
     except Exception as e:
         traceback.print_exc()
         st['state'] = 'failed'
@@ -139,6 +151,56 @@ def main(job_dir):
     st['finished'] = time.time()
     write(True)
     return 0 if st['state'] == 'done' else 1
+
+
+def safe_name(label):
+    import re
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]+', '_', str(label)).strip(' ._')[:80] or 'Plan'
+
+
+def split_dirs(photos_root):
+    """Mỗi plan = một thư mục con ở tầng PHÂN NHÁNH đầu tiên (bỏ qua các lớp chỉ có 1 thư mục).
+
+    Ảnh nằm ngay tầng đó (không thuộc thư mục con nào) gom vào «Thư mục gốc».
+    """
+    base = photos_root
+    if not os.path.isdir(base):
+        return []
+    while True:
+        items = [n for n in os.listdir(base) if not n.startswith('.')]
+        dirs = [n for n in items if os.path.isdir(os.path.join(base, n))]
+        files = [n for n in items if os.path.isfile(os.path.join(base, n))]
+        if len(dirs) == 1 and not files:
+            base = os.path.join(base, dirs[0])
+            continue
+        break
+    out = [(d, os.path.join(base, d)) for d in sorted(dirs, key=str.casefold)]
+    if files and dirs:
+        root = os.path.join(base, '_thu_muc_goc')
+        os.makedirs(root, exist_ok=True)
+        for f in files:
+            os.replace(os.path.join(base, f), os.path.join(root, f))
+        out.append(('Thư mục gốc', root))
+    return out
+
+
+def stamped_zip(prep, job_dir, out_dir, stem, prog, log, cancel):
+    """Chỉ ảnh gốc đã đóng dấu ngày giờ / địa chỉ (như app máy tính) → 1 file ZIP, thư mục theo mã."""
+    import shutil
+    import zipfile
+    from autopptx2 import exporter
+    img_dir = os.path.join(job_dir, 'stamped')
+    shutil.rmtree(img_dir, ignore_errors=True)
+    rep = exporter.export_stamped_images(prep.job, img_dir, prog, log, cancel)
+    files = []
+    if rep.files:
+        zpath = os.path.join(out_dir, stem + '_anh.zip')
+        with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_STORED, allowZip64=True) as z:
+            for f in rep.files:
+                z.write(f, os.path.relpath(f, img_dir).replace(os.sep, '/'))
+        files.append(zpath)
+    shutil.rmtree(img_dir, ignore_errors=True)
+    return rep, files
 
 
 if __name__ == '__main__':

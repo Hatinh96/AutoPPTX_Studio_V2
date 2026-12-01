@@ -89,7 +89,14 @@ _geo_fail = {}
 _geo_last_net = 0.0
 _geo_mem = {}
 _geo_disk = None
+_geo_disk_mtime = None
 _geo_lock = threading.Lock()
+_geo_net_mutex = threading.Lock()   # nhịp gọi dịch vụ địa chỉ (1 lần/giây) cho mọi luồng
+_geo_inflight = {}                  # ô ~110 m đang được tra → luồng khác chờ, không gọi trùng
+_geo_none = {}                      # ô đã tra mà không ra địa chỉ → thời điểm; không gọi lại trong 30 phút
+GEO_NONE_TTL = 1800
+GEO_CELL = 3                        # làm tròn 3 chữ số (~110 m): ảnh cùng một điểm chỉ tra địa chỉ 1 lần
+_font_tls = threading.local()       # font riêng từng luồng (FreeType không an toàn khi dùng chung)
 _minimap_cache = OrderedDict()
 _minimap_lock = threading.Lock()
 _MINIMAP_MAX = 40
@@ -125,12 +132,26 @@ def stamps_text(fx):
 # ════════════════════════════════════════════════════════════
 #  Font
 # ════════════════════════════════════════════════════════════
-@lru_cache(maxsize=48)
 def _font(size):
     size = max(6, int(size))
+    cache = getattr(_font_tls, 'c', None)
+    if cache is None:
+        cache = _font_tls.c = {}
+    f = cache.get(size)
+    if f is None:
+        if len(cache) > 48:
+            cache.clear()
+        f = cache[size] = _font_load(size)
+    return f
+
+
+def _font_load(size):
     fp, idx = FN.fallback_font_file()
     if fp:
-        return FN.pil_font(fp, size, idx)
+        try:
+            return ImageFont.truetype(fp, size, index=idx)
+        except Exception:
+            return FN.pil_font(fp, size, idx)
     win = os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Fonts')
     for fp in (os.path.join(win, 'arial.ttf'), os.path.join(win, 'segoeui.ttf'),
                os.path.join(win, 'tahoma.ttf'), 'arial.ttf', 'DejaVuSans.ttf'):
@@ -198,11 +219,16 @@ def _geo_key(lat, lon):
     return f"{round(float(lat), 4):.4f},{round(float(lon), 4):.4f}"
 
 
+def _cell_key(lat, lon):
+    return f"c{GEO_CELL}:{round(float(lat), GEO_CELL):.{GEO_CELL}f},{round(float(lon), GEO_CELL):.{GEO_CELL}f}"
+
+
 def _load_geo_disk():
-    global _geo_disk
+    global _geo_disk, _geo_disk_mtime
     if _geo_disk is not None:
         return _geo_disk
     try:
+        _geo_disk_mtime = os.path.getmtime(GEO_CACHE_PATH)
         with open(GEO_CACHE_PATH, "r", encoding="utf-8") as f:
             _geo_disk = json.load(f) or {}
     except Exception:
@@ -210,15 +236,46 @@ def _load_geo_disk():
     return _geo_disk
 
 
+def _reload_geo_disk():
+    """Tiến trình khác (máy chủ tra sẵn) vừa ghi thêm → nạp phần mới vào bộ nhớ."""
+    global _geo_disk_mtime
+    try:
+        m = os.path.getmtime(GEO_CACHE_PATH)
+    except OSError:
+        return
+    if m == _geo_disk_mtime:
+        return
+    try:
+        with open(GEO_CACHE_PATH, "r", encoding="utf-8") as f:
+            other = json.load(f) or {}
+        data = _load_geo_disk()
+        for k, v in other.items():
+            data.setdefault(k, v)
+        _geo_disk_mtime = m
+    except Exception:
+        pass
+
+
 def _save_geo_disk():
+    """Ghi bộ nhớ địa chỉ: gộp với bản trên đĩa (tiến trình khác có thể vừa ghi), thay file nguyên khối."""
+    global _geo_disk_mtime
     try:
         os.makedirs(CONFIG_DIR, exist_ok=True)
         data = _load_geo_disk()
-        if len(data) > 2000:
-            for old in list(data)[:400]:
+        try:
+            with open(GEO_CACHE_PATH, "r", encoding="utf-8") as f:
+                for k, v in (json.load(f) or {}).items():
+                    data.setdefault(k, v)
+        except Exception:
+            pass
+        if len(data) > 8000:
+            for old in list(data)[:1500]:
                 data.pop(old, None)
-        with open(GEO_CACHE_PATH, "w", encoding="utf-8") as f:
+        tmp = f"{GEO_CACHE_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, GEO_CACHE_PATH)
+        _geo_disk_mtime = os.path.getmtime(GEO_CACHE_PATH)
     except Exception:
         pass
 
@@ -257,18 +314,46 @@ def _fmt_photon(props):
     return '\n'.join(parts)
 
 
+def _geo_pace():
+    """Giữ nhịp ≥1,05 giây giữa hai lần gọi — cho mọi luồng và (trên Linux) mọi tiến trình cùng máy."""
+    global _geo_last_net
+    with _geo_net_mutex:
+        wait = 1.05 - (time.time() - _geo_last_net)
+        try:
+            import fcntl
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            with open(os.path.join(CONFIG_DIR, 'geo_rate.lock'), 'a+') as lf:
+                fcntl.flock(lf, fcntl.LOCK_EX)
+                try:
+                    lf.seek(0)
+                    raw = lf.read().strip()
+                    last = float(raw) if raw else 0.0
+                    wait = max(wait, 1.05 - (time.time() - last))
+                    if wait > 0:
+                        time.sleep(min(wait, 1.2))
+                    lf.seek(0)
+                    lf.truncate()
+                    lf.write(repr(time.time()))
+                    lf.flush()
+                finally:
+                    fcntl.flock(lf, fcntl.LOCK_UN)
+        except ImportError:                     # Windows: chỉ giữ nhịp trong tiến trình này
+            if wait > 0:
+                time.sleep(min(wait, 1.2))
+        except OSError:
+            if wait > 0:
+                time.sleep(min(wait, 1.2))
+        _geo_last_net = time.time()
+
+
 def _geo_json(source, url):
     """GET JSON, giãn 1 giây/lần (chính sách OSM). Lỗi mạng → bỏ nguồn đó 60 giây."""
-    global _geo_last_net
     if time.time() - _geo_fail.get(source, 0.0) < 60:
         return None
-    wait = 1.05 - (time.time() - _geo_last_net)
-    if wait > 0:
-        time.sleep(min(wait, 1.2))
+    _geo_pace()
     try:
         import urllib.request
         req = urllib.request.Request(url, headers={'User-Agent': OSM_UA})
-        _geo_last_net = time.time()
         with urllib.request.urlopen(req, timeout=8) as resp:
             return json.loads(resp.read().decode('utf-8', errors='replace') or 'null')
     except Exception:
@@ -429,26 +514,56 @@ def place_name_from_gps(path, allow_net=True):
     return place_name_from_coords(g[0], g[1], allow_net=allow_net)
 
 
+def _geo_hit(key):
+    """(gọi khi giữ _geo_lock) địa chỉ đã nhớ của một khoá, hoặc None."""
+    if key in _geo_mem:
+        return _geo_mem[key]
+    hit = _load_geo_disk().get(key)
+    if isinstance(hit, str) and hit:
+        _geo_mem[key] = hit
+        return hit
+    return None
+
+
 def place_name_from_coords(lat, lon, allow_net=True):
-    """Tên đường/khu vực từ toạ độ (dùng chung cache với ảnh) — trang web xem trước gọi qua máy chủ."""
+    """Tên đường/khu vực từ toạ độ. Nhớ theo điểm (~11 m) và theo ô ~110 m: các ảnh chụp cùng một điểm
+    (lệch vài chục mét do GPS) dùng chung một lần tra — đỡ phải chờ dịch vụ 1 lần/giây cho từng ảnh."""
     g = (float(lat), float(lon))
-    key = _geo_key(g[0], g[1])
+    key, cell = _geo_key(g[0], g[1]), _cell_key(g[0], g[1])
     with _geo_lock:
-        if key in _geo_mem:
-            return _geo_mem[key]
-        disk = _load_geo_disk()
-        hit = disk.get(key)
-        if isinstance(hit, str) and hit:
-            _geo_mem[key] = hit
+        hit = _geo_hit(key) or _geo_hit(cell)
+        if hit:
             return hit
     if not allow_net:
         return ""
-    name = _reverse_geocode(g[0], g[1])
-    if name:
+    with _geo_lock:
+        if time.time() - _geo_none.get(cell, 0) < GEO_NONE_TTL:
+            return ""
+        lk = _geo_inflight.setdefault(cell, threading.Lock())
+    with lk:                                   # luồng khác đang tra đúng ô này → chờ dùng chung kết quả
         with _geo_lock:
-            _geo_mem[key] = name
-            _load_geo_disk()[key] = name
-            _save_geo_disk()
+            _reload_geo_disk()
+            hit = _geo_hit(key) or _geo_hit(cell)
+            if hit:
+                return hit
+            if time.time() - _geo_none.get(cell, 0) < GEO_NONE_TTL:
+                return ""
+        t_call = time.time()
+        name = _reverse_geocode(g[0], g[1])
+        # Không ra địa chỉ: nhớ «không có» — trừ khi cả hai dịch vụ đều lỗi mạng (lúc đó lần sau thử lại).
+        net_down = all(_geo_fail.get(src, 0.0) >= t_call for src in ('nominatim', 'photon'))
+        if not name and not net_down:
+            with _geo_lock:
+                _geo_none[cell] = time.time()
+        if name:
+            with _geo_lock:
+                _geo_mem[key] = _geo_mem[cell] = name
+                disk = _load_geo_disk()
+                disk[key] = name
+                disk[cell] = name
+                _save_geo_disk()
+    with _geo_lock:
+        _geo_inflight.pop(cell, None)
     return name
 
 
@@ -976,24 +1091,21 @@ def render_timestamp(img, path, fx, allow_net=True):
         outline = max(1, int(font_h / 15))
         align = "right" if "right" in pos else "left"
 
-        def draw_lines(color, dx=0, dy=0):
-            yy = y + dy
+        def draw_lines(color):
+            # Viền đen = stroke của FreeType: 1 lần vẽ mỗi dòng (trước đây vẽ lệch (2·viền+1)²−1 lần → rất chậm).
+            yy = y
             for i, line in enumerate(lines):
                 rt = rights[i] if i < len(rights) else 0
-                xx = (x + (tw - rt) + dx) if align == "right" else (x + dx)
+                xx = (x + (tw - rt)) if align == "right" else x
                 if spacing_x <= 0:
-                    draw.text((xx, yy), line, font=font, fill=color)
+                    draw.text((xx, yy), line, font=font, fill=color, stroke_width=outline, stroke_fill="black")
                 else:
                     cx = xx
                     for ch in line:
-                        draw.text((cx, yy), ch, font=font, fill=color)
+                        draw.text((cx, yy), ch, font=font, fill=color, stroke_width=outline, stroke_fill="black")
                         cx += (font.getbbox(ch)[2] - font.getbbox(ch)[0]) + spacing_x
                 yy += line_h + spacing_y
 
-        for ddx in range(-outline, outline + 1):
-            for ddy in range(-outline, outline + 1):
-                if ddx or ddy:
-                    draw_lines("black", ddx, ddy)
         draw_lines(tcolor)
 
     if fx.get('logo_enable') and fx.get('logo_path') and os.path.exists(fx['logo_path']):

@@ -29,9 +29,19 @@ ARCHIVE_EXTS = ('.zip', '.rar', '.7z', '.tar', '.tgz', '.tar.gz')
 MAX_ARCHIVES = 10
 MAX_ARCHIVE_BYTES = 4 * 1024 ** 3
 UA = 'Mozilla/5.0 (compatible; AutoPPTX-link-import/1.0)'
-MAX_FILES = 5000
-MAX_FOLDERS = 400
-MAX_DEPTH = 6
+MAX_FILES = 20000
+MAX_FOLDERS = 2000
+MAX_DEPTH = 10
+GDRIVE_WORKERS = 8            # đọc song song nhiều thư mục Google Drive
+
+_info = threading.local()     # thống kê lần đọc gần nhất của luồng này (thư mục, bỏ qua vì quá sâu)
+
+
+def _note(**kw):
+    d = getattr(_info, 'd', None)
+    if d is not None:
+        for k, v in kw.items():
+            d[k] = d.get(k, 0) + v
 ALLOWED_HOSTS = (
     'drive.google.com', 'docs.google.com', 'drive.usercontent.google.com', 'googleusercontent.com',
     '1drv.ms', 'onedrive.live.com', 'api-badgerp.svc.ms', 'microsoftpersonalcontent.com',
@@ -121,6 +131,16 @@ def normalize(link):
         raise LinkError('Chỉ hỗ trợ link thư mục Google Drive, OneDrive hoặc SharePoint '
                         '(mở quyền «Bất kỳ ai có đường liên kết»).')
     return link
+
+
+def list_photos_info(link, workdir=None, max_files=MAX_FILES):
+    """Như list_photos, thêm info {'folders', 'skipped_deep'} (thư mục đã đọc, thư mục bỏ qua vì quá sâu)."""
+    _info.d = {'folders': 0, 'skipped_deep': 0}
+    try:
+        p, out = list_photos(link, workdir, max_files)
+        return p, out, dict(_info.d)
+    finally:
+        _info.d = None
 
 
 def list_photos(link, workdir=None, max_files=MAX_FILES):
@@ -396,36 +416,51 @@ def _gdrive_list(link, max_files):
     fid = _gdrive_file_id(link)
     if fid:
         return _gdrive_file(fid)
-    out, seen = [], set()
-    todo = [(_gdrive_folder_id(link), '', 0)]
-    first = True
-    while todo:
-        fid, prefix, depth = todo.pop(0)
-        if fid in seen:
-            continue
-        seen.add(fid)
-        if len(seen) > MAX_FOLDERS:
-            raise LinkError(f'Quá {MAX_FOLDERS} thư mục con — gửi link thư mục nhỏ hơn.')
+    from concurrent.futures import ThreadPoolExecutor
+    root = _gdrive_folder_id(link)
+    try:
+        page = _get(f'https://drive.google.com/embeddedfolderview?id={root}').decode('utf-8', 'replace')
+    except LinkError as e:
+        raise LinkError('Không mở được thư mục Google Drive — bật chia sẻ «Bất kỳ ai có đường liên kết» '
+                        f'({e}).') from None
+    if 'flip-entries' not in page:
+        raise LinkError('Không mở được thư mục Google Drive — bật chia sẻ «Bất kỳ ai có đường liên kết».')
+    out, seen = [], {root}
+    pages = [(page, '', 0)]
+
+    def read(item):
+        fid, prefix, depth = item
         try:
-            page = _get(f'https://drive.google.com/embeddedfolderview?id={fid}').decode('utf-8', 'replace')
-        except LinkError as e:
-            if first:
-                raise LinkError('Không mở được thư mục Google Drive — bật chia sẻ «Bất kỳ ai có đường liên kết» '
-                                f'({e}).') from None
-            continue
-        if first and 'flip-entries' not in page:
-            raise LinkError('Không mở được thư mục Google Drive — bật chia sẻ «Bất kỳ ai có đường liên kết».')
-        first = False
-        for eid, href, title in _GD_ENTRY.findall(page):
-            name = html.unescape(re.sub(r'<[^>]+>', '', title)).strip()
-            if '/folders/' in href:
-                if depth < MAX_DEPTH:
-                    todo.append((eid, prefix + _clean_seg(name) + '/', depth + 1))
-            elif _is_img(name) or _is_archive(name):
-                out.append({'rel': prefix + _clean_seg(name), 'size': None, 'url': _gdrive_dl(eid), 'key': eid,
-                            'archive': _is_archive(name)})
-                if len(out) > max_files:
-                    raise LinkError(f'Quá {max_files} ảnh trong link — chia nhỏ báo cáo.')
+            return _get(f'https://drive.google.com/embeddedfolderview?id={fid}').decode('utf-8', 'replace'), prefix, depth
+        except LinkError:
+            return None, prefix, depth
+
+    with ThreadPoolExecutor(GDRIVE_WORKERS) as ex:
+        while pages:                           # mỗi vòng = một tầng thư mục, đọc song song
+            nxt = []
+            for pg, prefix, depth in pages:
+                if pg is None:
+                    continue
+                _note(folders=1)
+                for eid, href, title in _GD_ENTRY.findall(pg):
+                    name = html.unescape(re.sub(r'<[^>]+>', '', title)).strip()
+                    if '/folders/' in href:
+                        if eid in seen:
+                            continue
+                        if depth >= MAX_DEPTH:
+                            _note(skipped_deep=1)
+                            continue
+                        seen.add(eid)
+                        if len(seen) > MAX_FOLDERS:
+                            raise LinkError(f'Quá {MAX_FOLDERS} thư mục con — gửi link thư mục nhỏ hơn '
+                                            '(hoặc gửi nhiều link, mỗi link một nhóm plan).')
+                        nxt.append((eid, prefix + _clean_seg(name) + '/', depth + 1))
+                    elif _is_img(name) or _is_archive(name):
+                        out.append({'rel': prefix + _clean_seg(name), 'size': None, 'url': _gdrive_dl(eid),
+                                    'key': eid, 'archive': _is_archive(name)})
+                        if len(out) > max_files:
+                            raise LinkError(f'Quá {max_files} ảnh trong link — chia nhỏ báo cáo.')
+            pages = list(ex.map(read, nxt))
     return out
 
 
@@ -460,8 +495,10 @@ def _onedrive_walk(item_url, children_url, headers, opener, max_files):
     while todo:
         iid, prefix, depth = todo.pop(0)
         n_folders += 1
+        _note(folders=1)
         if n_folders > MAX_FOLDERS:
-            raise LinkError(f'Quá {MAX_FOLDERS} thư mục con — gửi link thư mục nhỏ hơn.')
+            raise LinkError(f'Quá {MAX_FOLDERS} thư mục con — gửi link thư mục nhỏ hơn '
+                            '(hoặc gửi nhiều link, mỗi link một nhóm plan).')
         url = children_url(drive, iid)
         while url:
             d = _json(url, headers, opener=opener)
@@ -470,6 +507,8 @@ def _onedrive_walk(item_url, children_url, headers, opener, max_files):
                 if 'folder' in it:
                     if depth < MAX_DEPTH:
                         todo.append((it['id'], prefix + _clean_seg(name) + '/', depth + 1))
+                    else:
+                        _note(skipped_deep=1)
                 elif (_is_img(name) or _is_archive(name)) and it.get('@content.downloadUrl'):
                     out.append({'rel': prefix + _clean_seg(name), 'size': it.get('size'), 'key': it.get('id', ''),
                                 'url': it['@content.downloadUrl'], 'opener': opener,

@@ -88,6 +88,36 @@ class DesignUnitTest(unittest.TestCase):
             lay2['order'] = ['channel', 'bar']                  # dải nằm TRÊN chữ thì không tính
             self.assertEqual(D.resolve_auto_colors(lay2, bg, 13.33, 7.5)['channel']['color'], D.AUTO_DARK)
 
+    def test_geocode_shared_per_point(self):
+        """Ảnh cùng một điểm (GPS lệch vài chục mét) chỉ tra địa chỉ 1 lần, kể cả khi nhiều luồng cùng tra."""
+        import threading
+        from autopptx2 import effects as E
+        calls = []
+
+        def fake(lat, lon):
+            calls.append((lat, lon))
+            time.sleep(0.2)
+            return 'Đường Thử\nPhường Thử'
+
+        saved = (E._reverse_geocode, E.GEO_CACHE_PATH, E._geo_mem, E._geo_disk, E._geo_disk_mtime)
+        with tempfile.TemporaryDirectory() as td:
+            E._reverse_geocode, E.GEO_CACHE_PATH = fake, os.path.join(td, 'geo.json')
+            E._geo_mem, E._geo_disk, E._geo_disk_mtime = {}, None, None
+            try:
+                pts = [(10.77690, 106.70090), (10.77712, 106.70101), (10.77670, 106.70071)]   # lệch ~30 m
+                out = []
+                ths = [threading.Thread(target=lambda p=p: out.append(E.place_name_from_coords(*p))) for p in pts]
+                [t.start() for t in ths]
+                [t.join() for t in ths]
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(set(out), {'Đường Thử\nPhường Thử'})
+                E.place_name_from_coords(10.79, 106.70)                   # điểm khác (~1,4 km) → tra mới
+                self.assertEqual(len(calls), 2)
+                E._geo_mem, E._geo_disk, E._geo_disk_mtime = {}, None, None
+                self.assertEqual(E.place_name_from_coords(10.7770, 106.7010, allow_net=False), 'Đường Thử\nPhường Thử')
+            finally:
+                (E._reverse_geocode, E.GEO_CACHE_PATH, E._geo_mem, E._geo_disk, E._geo_disk_mtime) = saved
+
     def test_import_pptx(self):
         from pptx import Presentation
         from pptx.util import Inches, Pt
@@ -118,6 +148,38 @@ class DesignUnitTest(unittest.TestCase):
         t = next(e for e in res['extras'] if e['type'] == 'text')
         self.assertEqual((t['text'], t['size'], t['bold'], t['color']), ('Tiêu đề mẫu', 28, True, '#FFCC00'))
         self.assertEqual(next(e for e in res['extras'] if e['type'] == 'rect')['fill'], '#1774D2')
+
+
+class GdriveCrawlTest(unittest.TestCase):
+    """Đọc cây thư mục Google Drive song song theo tầng; thư mục quá sâu được đếm, không im lặng."""
+
+    def test_parallel_tree_and_skipped_deep(self):
+        import importlib.util          # nạp bản thật theo đường dẫn (sys.modules['linkfetch'] có thể là bản giả)
+        spec = importlib.util.spec_from_file_location('linkfetch_real', os.path.join(ROOT, 'server', 'linkfetch.py'))
+        LF = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(LF)
+        tree = {'ROOTID00001': [('folder', 'PLANA000001', 'Plan A'), ('folder', 'PLANB000001', 'Plan B'),
+                                ('file', 'F0000000001', 'LNK01_1.jpg')],
+                'PLANA000001': [('file', 'F0000000002', 'LNK02_1.jpg'), ('folder', 'DEEP0000000', 'Sâu')],
+                'PLANB000001': [('file', 'F0000000003', 'LNK03_1.jpg')],
+                'DEEP0000000': [('file', 'F0000000004', 'LNK04_1.jpg')]}
+
+        def page(fid):
+            rows = ''.join(
+                f'<div class="flip-entry" id="entry-{i}" tabindex="0"><a href="https://drive.google.com/'
+                f'{"drive/folders" if k == "folder" else "file/d"}/{i}/view" target="_blank">'
+                f'<div class="flip-entry-title">{n}</div></a></div>' for k, i, n in tree.get(fid, []))
+            return f'<div class="flip-entries">{rows}</div>'.encode()
+
+        old_get, old_depth = LF._get, LF.MAX_DEPTH
+        LF._get = lambda url, *a, **k: page(url.rsplit('=', 1)[1])
+        LF.MAX_DEPTH = 1
+        try:
+            prov, out, info = LF.list_photos_info('https://drive.google.com/drive/folders/ROOTID00001')
+        finally:
+            LF._get, LF.MAX_DEPTH = old_get, old_depth
+        self.assertEqual(sorted(e['rel'] for e in out), ['LNK01_1.jpg', 'Plan A/LNK02_1.jpg', 'Plan B/LNK03_1.jpg'])
+        self.assertEqual(info, {'folders': 3, 'skipped_deep': 1})
 
 
 class DesignServerTest(T.RemoteMcpTest):
@@ -340,6 +402,62 @@ class DesignServerTest(T.RemoteMcpTest):
         im = Image.open(io.BytesIO(z.read('LNK01/LNK01_1.jpg')))
         self.assertEqual(im.size, (320, 240))                          # giữ nguyên kích thước ảnh gốc
         self.assertNotEqual(z.read('LNK01/LNK01_1.jpg'), orig)          # đã in dấu
+
+    def test_many_links_and_plans(self):
+        """Nhiều link gộp; link nhiều plan: AI thấy danh sách plan, lọc plan, mỗi plan một file PPTX."""
+        from test_store_server import make_jpeg
+        lf = sys.modules['linkfetch']
+        plan_photos = {'W48/Plan A/LNK01_1.jpg': make_jpeg(320, 240, (200, 0, 0)),
+                       'W48/Plan A/LNK01_2.jpg': make_jpeg(320, 240, (0, 200, 0)),
+                       'W48/Plan B/LNK02_1.jpg': make_jpeg(320, 240, (0, 0, 200)),
+                       'W48/LNK02_9.jpg': make_jpeg(320, 240, (9, 9, 9))}
+        old = lf.list_photos
+
+        def fake(link, workdir=None):
+            if 'plans' in link:
+                return 'gdrive', [{'rel': r, 'size': len(b), 'data': b} for r, b in plan_photos.items()]
+            return old(link, workdir)
+
+        lf.list_photos = fake
+        try:
+            _, tok = self.full_connect()
+            at = tok['access_token']
+            err, r = self.tool(at, 'autopptx_check_link', {'link': 'https://drive.google.com/drive/folders/plans'})
+            self.assertFalse(err, r)
+            fs = r['folders']
+            self.assertEqual((fs['base'], fs['count']), ('W48', 3))
+            self.assertEqual([(f['folder'], f['photos'], f['codes']) for f in fs['folders']],
+                             [('Plan A', 2, 1), ('Plan B', 1, 1), ('(thư mục gốc)', 1, 1)])
+            self.assertIn('split_by_folder', r['plans_note'])
+            # nhiều link gộp: 4 + 4 ảnh, mỗi link một thư mục
+            err, r = self.tool(at, 'autopptx_check_link', {'links': [
+                'https://drive.google.com/drive/folders/plans', 'https://drive.google.com/drive/folders/abc']})
+            self.assertFalse(err, r)
+            self.assertEqual((r['photos'], r['links']), (8, 2))
+            self.assertEqual([f['folder'] for f in r['folders']['folders']], ['Link 1', 'Link 2'])
+
+            def run(args):
+                err, out = self.tool(at, 'autopptx_export_from_link', args)
+                self.assertFalse(err, out)
+                t0 = time.time()
+                while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+                    err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+                self.assertEqual(out['state'], 'done', out)
+                return out
+
+            out = run({'link': 'https://drive.google.com/drive/folders/plans', 'title': 'Plan W48',
+                       'split_by_folder': True})
+            pptx = sorted(f['name'] for f in out['files'] if f['name'].endswith('.pptx'))
+            self.assertEqual(pptx, ['Plan W48 - Plan A.pptx', 'Plan W48 - Plan B.pptx', 'Plan W48 - Thư mục gốc.pptx'])
+            self.assertIn('3 file theo plan', out['msg'])
+            out = run({'link': 'https://drive.google.com/drive/folders/plans', 'title': 'Chỉ B', 'folders': ['Plan B']})
+            st, j = self.req('GET', f"/api/jobs/{out['job_id']}", at)
+            self.assertEqual(j['job']['photos'], 1)
+            err, r = self.tool(at, 'autopptx_check_link', {'links': ['https://drive.google.com/drive/folders/x',
+                                                                     'ftp://bad']})
+            self.assertTrue(err)
+        finally:
+            lf.list_photos = old
 
     def test_import_endpoint(self):
         from pptx import Presentation
