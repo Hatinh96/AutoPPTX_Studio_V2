@@ -322,7 +322,7 @@ function restore(s){ const o = JSON.parse(s); S.layout = o.layout; S.opts = o.op
 function undo(){ if (!S.undo.length) return; S.redo.push(snapshot()); restore(S.undo.pop()); }
 function redo(){ if (!S.redo.length) return; S.undo.push(snapshot()); restore(S.redo.pop()); }
 function draftKey(){ return 'ap_editor_' + (S.me ? S.me.id : ''); }
-function saveDraft(){ try { localStorage.setItem(draftKey(), JSON.stringify({presetId: S.presetId, presetName: S.presetName, layout: S.layout, opts: S.opts, bg: S.bg})); } catch(e){} }
+function saveDraft(){ try { localStorage.setItem(draftKey(), JSON.stringify({presetId: S.presetId, presetName: S.presetName, layout: S.layout, opts: S.opts, bg: S.bg, dirty: !!S.dirty})); } catch(e){} }
 function loadDraft(){ try { return JSON.parse(localStorage.getItem(draftKey()) || 'null'); } catch(e){ return null; } }
 
 // ═══════════════════════ đăng nhập ═══════════════════════
@@ -473,10 +473,16 @@ async function enter(u){
   await Promise.all([loadFields(), loadPresets(), loadBgs(), loadBrand()]);
   pollTeam();
   const d = loadDraft();
-  if (d && d.layout && d.opts){ S.presetId = d.presetId; S.presetName = d.presetName; S.layout = d.layout; S.opts = d.opts; S.bg = d.bg || ''; S.base = null;
+  const useDraft = d && d.layout && d.opts && (!DEF || d.dirty === true);
+  if (d && d.opts && !useDraft && DEF){
+    await applyPreset('default', true);
+    for (const k of ['channel_filter', 'city_filter', 'district_filter']) if (d.opts[k]) S.opts[k] = d.opts[k];
+    saveDraft();
+  } else if (useDraft){ S.presetId = d.presetId; S.presetName = d.presetName; S.layout = d.layout; S.opts = d.opts; S.bg = d.bg || ''; S.base = null;
     // bản nháp cũ (trước 05/11) tắt địa điểm mặc định → bật lại 1 lần như app
     const fx = S.opts.fx; if (fx && !fx._loc_web_v1){ fx.stamp_location = true; fx._loc_web_v1 = true; }
-    S.sels = S.sel ? [S.sel] : []; }
+    S.sels = S.sel ? [S.sel] : []; S.dirty = true;
+    if (DEF && d.presetId !== 'default') setTimeout(() => toast('Đang mở bố cục bạn chỉnh dở. Muốn về mặc định: chọn «' + (DEF.scope === 'company' ? 'Mặc định công ty' : 'Mặc định của tôi') + '» ở tab Mẫu.'), 800); }
   else await applyPreset(DEF ? 'default' : (S.presets.find(p => p.id === 'builtin:Báo cáo')?.id || S.presets[0].id), true);
   renderAll(); fitZoom();
   if (u.must_change) setTimeout(changePw, 600);
@@ -515,7 +521,7 @@ async function applyPreset(id, silent){
   S.opts.qty_show = Object.assign({LCD: true, DP: true, DS: true, GP: true}, S.opts.qty_show || {});
   if (silent === 'keepfilters') Object.assign(S.opts, keep);
   if (id === 'default' && DEF){ S.bg = DEF.default.background || ''; S.presetName = DEF.scope === 'company' ? 'Mặc định công ty' : 'Mặc định của tôi'; }
-  saveDraft(); renderAll(); reanalyze();
+  S.dirty = false; saveDraft(); renderAll(); reanalyze();
 }
 function defaultOpts(){ return {n_per_slide: 0, slides_per_file: 0, ar_label: '4:3', slide_size: '16:9', channel_filter: ALL.ch, city_filter: ALL.city, district_filter: ALL.dist,
   sort_mode: 'city', pad_blank_slides: false, channel_enabled: true, channel_template: 'Report {channel} 2026', write_checklist: true, store_index: true, slide_style: 'report', scan_subfolders: true}; }
