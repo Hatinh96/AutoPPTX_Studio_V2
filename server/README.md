@@ -5,8 +5,8 @@ người dùng trên VPS của công ty.
 
 | | |
 |---|---|
-| VPS | GAM-DC-S04-WEB · `103.153.74.177` (VPS 360, chung với talent.goldenasia.vn) |
-| Địa chỉ | `https://tos.goldenasia.vn/` (chuyển sang `/pptx/`) · API `…/pptx/api/…` · `talent.goldenasia.vn/pptx/` cũ chuyển hướng sang đây |
+| VPS | GAM-DC-S04-WEB · `103.153.74.177` (VPS 360, chung với trang Golden 360 tos.goldenasia.vn) |
+| Địa chỉ | `https://tos.goldenasia.vn/pptx/` · API `…/pptx/api/…` · `talent.goldenasia.vn` cũ chuyển hướng sang tos |
 | Dịch vụ | `autopptx-store` (systemd) chạy `127.0.0.1:8780`, nginx chuyển `/pptx/` vào |
 | Mã | `/opt/autopptx-server/` |
 | Dữ liệu | `/var/lib/autopptx/` — `autopptx.db` (tài khoản, phiên, danh mục file) + `store/{avatars,backgrounds,excel}` |
@@ -33,7 +33,7 @@ người dùng trên VPS của công ty.
 
 ## Dùng chung với trang chấm điểm thuyết trình
 
-Trang chấm điểm `https://talent.goldenasia.vn/vote/` (dịch vụ `ga360-vote`, mã ở `E:\GOLDEN AI\360 VIEW\deploy`)
+Trang chấm điểm `https://tos.goldenasia.vn/vote/` (dịch vụ `ga360-vote`, mã ở `E:\GOLDEN AI\360 VIEW\deploy`)
 cho người chấm đăng nhập bằng **chính tài khoản AutoPPTX**: nó gọi `POST /api/login`, `GET /api/me`,
 `POST /api/me/password`, `POST /api/logout` qua `127.0.0.1:8780`. Vì vậy:
 
@@ -83,19 +83,16 @@ và dùng `CloudClient` của app nối vào).
 
 ## Tên miền `tos.goldenasia.vn` (từ 01/12/2026)
 
-- DNS `tos.goldenasia.vn` → `103.153.74.177`. Cấu hình nginx: `nginx-tos.conf`, cài thành
-  `/etc/nginx/sites-available/autopptx-tos` (+ symlink `sites-enabled`). Khối 443 `include`
-  snippet `/etc/nginx/snippets/autopptx-app.conf` (= `nginx-autopptx.conf`, mọi đường `/pptx/…`);
-  `/` chuyển sang `/pptx/`, đường khác 404.
-- `talent.goldenasia.vn/pptx…` (và tài liệu OAuth `/.well-known/…/pptx`) chỉ còn chuyển hướng
-  308 sang tos, giữ nguyên đường dẫn: `nginx-talent-redirect.conf`, cài thành
-  `/etc/nginx/snippets/talent-autopptx.conf`. Trang 360 VIEW trên talent không đổi.
-  Người dùng phải đăng nhập lại trên tos (cookie theo tên miền); kết nối AI/MCP và khoá API
+- Toàn bộ trang Golden 360 chuyển từ talent sang tos: trang chủ, `/vote/`, `/pitch/`, `/mockup/` và
+  AutoPPTX `/pptx/`. Site nginx vẫn là `ga360` (mã ở `E:\GOLDEN AI\360 VIEW\deploy`, deploy bằng
+  `deploy.ps1` — mặc định tên miền tos). AutoPPTX nằm trong đó qua `include
+  /etc/nginx/snippets/talent-*.conf;` (snippet `talent-autopptx.conf` = `nginx-autopptx.conf`).
+- `talent.goldenasia.vn`: site riêng `talent-redirect` (`nginx-talent-redirect.conf`), mọi đường
+  dẫn chuyển 308 sang tos, giữ nguyên đường dẫn và tham số. Link / mã QR cũ vẫn mở được, nhưng
+  phiên đăng nhập gắn theo tên miền nên phải đăng nhập lại trên tos; kết nối AI/MCP và khoá API
   phải dùng địa chỉ tos (nhiều client bỏ header `Authorization` khi bị chuyển sang tên miền khác).
-- Chứng chỉ Let's Encrypt riêng (`certbot certificates` → `tos.goldenasia.vn`), tự gia hạn bằng
-  `certbot.timer`, reload nginx sau khi gia hạn. Cấp lần đầu (đã làm):
-  `certbot certonly --nginx -d tos.goldenasia.vn --deploy-hook "systemctl reload nginx"`.
-  `setup.sh` dừng nếu chưa có chứng chỉ này.
+- Chứng chỉ Let's Encrypt: `tos.goldenasia.vn` (cho ga360) và `talent.goldenasia.vn` (chỉ để
+  chuyển hướng), cả hai tự gia hạn bằng `certbot.timer`.
 - `AP_PUBLIC_URL=https://tos.goldenasia.vn/pptx` (OAuth/MCP, link tải). Biến này nhận nhiều địa
   chỉ cách nhau dấu cách nếu sau này cần chạy song song nhiều tên miền: máy chủ chọn địa chỉ
   trùng Host.
@@ -103,6 +100,6 @@ và dùng `CloudClient` của app nối vào).
 ## Lưu ý
 
 - `include /etc/nginx/snippets/talent-*.conf;` đã thêm vào `/etc/nginx/sites-available/ga360`
-  và vào mẫu `E:\GOLDEN AI\360 VIEW\deploy\nginx-ga360.conf`, để deploy lại trang talent không
-  làm mất chuyển hướng `/pptx/` sang tos.
-- Dịch vụ bị giới hạn 1,5 CPU / 1,5 GB RAM để không ảnh hưởng trang talent.
+  và vào mẫu `E:\GOLDEN AI\360 VIEW\deploy\nginx-ga360.conf`, để deploy lại trang Golden 360 không
+  làm mất đường `/pptx/`.
+- Dịch vụ bị giới hạn 1,5 CPU / 1,5 GB RAM để không ảnh hưởng trang Golden 360.

@@ -78,15 +78,14 @@ systemctl is-active --quiet autopptx-store || { journalctl -u autopptx-store -n 
 curl -fsS http://127.0.0.1:8780/api/health >/dev/null
 
 echo "== 5/6 nginx"
-# AutoPPTX chạy ở tos.goldenasia.vn; talent.goldenasia.vn/pptx chỉ chuyển hướng sang đó.
-# Chứng chỉ tos cấp một lần (đã làm 01/12/2026):
-#   certbot certonly --nginx -d tos.goldenasia.vn --deploy-hook "systemctl reload nginx"
-TOS=/etc/letsencrypt/live/tos.goldenasia.vn/fullchain.pem
-[ -f "$TOS" ] || { echo "!! Chưa có chứng chỉ tos.goldenasia.vn — cấp bằng certbot rồi chạy lại."; exit 4; }
-install -m 644 "$SRC/nginx-autopptx.conf" /etc/nginx/snippets/autopptx-app.conf
-install -m 644 "$SRC/nginx-talent-redirect.conf" /etc/nginx/snippets/talent-autopptx.conf
-install -m 644 "$SRC/nginx-tos.conf" /etc/nginx/sites-available/autopptx-tos
-ln -sf /etc/nginx/sites-available/autopptx-tos /etc/nginx/sites-enabled/autopptx-tos
+# Trang Golden 360 (site ga360) chạy ở tos.goldenasia.vn; AutoPPTX là /pptx/ trong đó (snippet
+# talent-*.conf, tên file giữ từ hồi còn ở talent). talent.goldenasia.vn chỉ còn chuyển hướng sang tos.
+install -m 644 "$SRC/nginx-autopptx.conf" /etc/nginx/snippets/talent-autopptx.conf
+rm -f /etc/nginx/snippets/autopptx-app.conf /etc/nginx/sites-enabled/autopptx-tos /etc/nginx/sites-available/autopptx-tos
+if [ -f /etc/letsencrypt/live/talent.goldenasia.vn/fullchain.pem ]; then
+  install -m 644 "$SRC/nginx-talent-redirect.conf" /etc/nginx/sites-available/talent-redirect
+  ln -sf /etc/nginx/sites-available/talent-redirect /etc/nginx/sites-enabled/talent-redirect
+fi
 cat > /etc/nginx/conf.d/autopptx-zones.conf <<'EOF'
 # AutoPPTX: chậm việc dò mật khẩu (cả văn phòng chung 1 IP nên để rộng tay).
 limit_req_zone $binary_remote_addr zone=pptxlogin:1m rate=30r/m;
