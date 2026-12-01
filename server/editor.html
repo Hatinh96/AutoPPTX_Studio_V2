@@ -1429,7 +1429,11 @@ function pickImage(done){
 }
 function renderDesignTab(s){
   const admin = S.me && ['admin', 'super_admin'].includes(S.me.role), logos = logoList(), sel = selIds();
+  const nps = +S.opts.n_per_slide || 0;
   s.innerHTML = `<h2>Thiết kế slide</h2>
+    <div class="card"><div class="h">Vùng ảnh</div>
+      <div style="display:flex;align-items:center;gap:8px"><span class="small muted" style="white-space:nowrap">Ảnh / slide</span><div class="seg accent">${[0, 1, 2, 3, 4].map(n => `<button data-nps="${n}" class="${nps === n ? 'on' : ''}">${n ? n : 'Tự'}</button>`).join('')}${nps > 4 ? `<button class="on" data-nps="${nps}">${nps}</button>` : ''}</div></div>
+      <div class="tiny muted">${nps ? `Mỗi slide ${nps} ảnh — điểm nhiều ảnh hơn sang slide sau; thiếu ảnh thì ô trống.` : 'Tự: số ô = số ảnh của điểm (tối đa 4). 1 ảnh lấp cả vùng, không để khung trống.'} Cần 5–9 ảnh: chọn ở tab Nguồn.</div></div>
     <div class="card"><div class="h">Chữ</div>
       <button class="btn" data-tx="h1" style="justify-content:flex-start;font-size:16px;font-weight:700;height:36px">Thêm tiêu đề</button>
       <button class="btn" data-tx="h2" style="justify-content:flex-start;font-size:13px;font-weight:600;height:30px">Thêm tiêu đề phụ</button>
@@ -1451,6 +1455,8 @@ function renderDesignTab(s){
       <button class="btn" id="bImport" style="justify-content:flex-start">Nhập mẫu từ file PowerPoint…</button>
       <button class="btn" id="bLoadAi" style="justify-content:flex-start" title="Mặc định chung của web và Gemini / Claude… (gồm cả thiết kế AI vừa chỉnh)">Mở mặc định (web + AI)</button>
       <p class="tiny muted" style="margin:0">Ảnh mỗi slide tự xếp lưới theo số ảnh của điểm (Ảnh / slide = Tự). Chữ dài tự co cho vừa khung. Kéo phần tử sẽ tự hít vào mép, tâm slide và phần tử khác.</p></div>`;
+  s.querySelectorAll('[data-nps]').forEach(b => b.onclick = () => { const n = +b.dataset.nps; if (n === (+S.opts.n_per_slide || 0)) return;
+    pushUndo(); S.opts.n_per_slide = n; saveDraft(); renderSlide(); renderStrip(); reanalyze(); renderSide(); });
   s.querySelectorAll('[data-tx]').forEach(b => b.onclick = () => TEXTS[b.dataset.tx]());
   s.querySelectorAll('[data-shp]').forEach(b => b.onclick = () => SHAPES.find(x => x[0] === b.dataset.shp)[3]());
   s.querySelectorAll('[data-logo]').forEach(b => b.onclick = () => addImage(b.dataset.logo));
