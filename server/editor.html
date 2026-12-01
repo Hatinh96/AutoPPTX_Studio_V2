@@ -412,9 +412,9 @@ async function showLogin(){
 function aiDefText(){
   const d = S.aiDef && S.aiDef.default;
   if (!S.aiDef) return '';
-  if (!d) return 'AI đang dùng: mẫu «Báo cáo», nền trắng (chưa đặt mặc định).';
+  if (!d) return 'Web + AI đang dùng: mẫu «Báo cáo», nền trắng, chữ đen (chưa đặt mặc định).';
   const extra = Object.keys(d.settings || {}).length;
-  return `AI đang dùng ${S.aiDef.scope === 'company' ? 'mặc định chung công ty' : 'mặc định riêng của bạn'}: «${d.preset_name || 'Mặc định'}» · ${d.background ? 'nền ' + d.background.split('/').pop() : 'nền trắng'}${extra ? ` · ${extra} tuỳ chọn AI đã nhớ` : ''}${S.aiDef.updated_at ? ' · cập nhật ' + new Date(S.aiDef.updated_at).toLocaleString('vi-VN', {hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit'}) : ''}`;
+  return `Web + AI đang dùng ${S.aiDef.scope === 'company' ? 'mặc định chung công ty' : 'mặc định riêng của bạn'}: «${d.preset_name || 'Mặc định'}» · ${d.background ? 'nền ' + d.background.split('/').pop() : 'nền trắng'}${extra ? ` · ${extra} tuỳ chọn AI đã nhớ` : ''}${S.aiDef.updated_at ? ' · cập nhật ' + new Date(S.aiDef.updated_at).toLocaleString('vi-VN', {hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit'}) : ''}`;
 }
 // ── ai đang làm việc ──
 const AV_COLORS = ['#1774d2', '#0f9d58', '#e8710a', '#a142f4', '#d93025', '#00897b', '#c2185b', '#6d4c41'];
@@ -477,7 +477,7 @@ async function enter(u){
     // bản nháp cũ (trước 05/11) tắt địa điểm mặc định → bật lại 1 lần như app
     const fx = S.opts.fx; if (fx && !fx._loc_web_v1){ fx.stamp_location = true; fx._loc_web_v1 = true; }
     S.sels = S.sel ? [S.sel] : []; }
-  else await applyPreset(S.presets.find(p => p.id === 'builtin:Báo cáo')?.id || S.presets[0].id, true);
+  else await applyPreset(DEF ? 'default' : (S.presets.find(p => p.id === 'builtin:Báo cáo')?.id || S.presets[0].id), true);
   renderAll(); fitZoom();
   if (u.must_change) setTimeout(changePw, 600);
 }
@@ -494,10 +494,16 @@ async function loadFields(){
     $('#syncChip').textContent = 'FILE TỔNG: ' + d.excel.file_name; $('#syncChip').style.color = '#6ee7a0';
   } catch(e){ S.fields = null; $('#syncChip').textContent = e.message; $('#syncChip').style.background = '#2a1515'; $('#syncChip').style.color = '#fca5a5'; }
 }
-async function loadPresets(){ S.presets = (await api('/presets')).presets; }
+let DEF = null;   // mặc định của tôi (hoặc chung công ty) — web mở lên và AI xuất đều theo bản này
+async function loadPresets(){
+  const [p, d] = await Promise.all([api('/presets'), api('/me/agent-default?full=1').catch(() => null)]);
+  DEF = d && d.default && d.preset ? d : null;
+  if (d) S.aiDef = {default: d.default, scope: d.scope, updated_at: d.updated_at};
+  S.presets = (DEF ? [{id: 'default', name: DEF.scope === 'company' ? 'Mặc định công ty' : 'Mặc định của tôi', kind: 'default', bg: DEF.default.background || ''}] : []).concat(p.presets);
+}
 async function loadBgs(){ try { S.bgs = (await api('/manifest/backgrounds')).files; } catch(e){ S.bgs = []; } }
 async function applyPreset(id, silent){
-  const d = await api('/presets/' + encodeURIComponent(id));
+  const d = id === 'default' && DEF ? {name: DEF.default.preset_name || 'Mặc định', data: deep(DEF.preset)} : await api('/presets/' + encodeURIComponent(id));
   const data = d.data || {}, keep = S.opts ? {channel_filter: S.opts.channel_filter, city_filter: S.opts.city_filter, district_filter: S.opts.district_filter} : {};
   if (silent !== true) pushUndo();
   S.presetId = id; S.presetName = d.name; S.base = deep(data);
@@ -508,6 +514,7 @@ async function applyPreset(id, silent){
   if (!(data.opts && data.opts.fx && data.opts.fx._loc_web_v1)){ S.opts.fx.stamp_location = true; S.opts.fx._loc_web_v1 = true; }
   S.opts.qty_show = Object.assign({LCD: true, DP: true, DS: true, GP: true}, S.opts.qty_show || {});
   if (silent === 'keepfilters') Object.assign(S.opts, keep);
+  if (id === 'default' && DEF){ S.bg = DEF.default.background || ''; S.presetName = DEF.scope === 'company' ? 'Mặc định công ty' : 'Mặc định của tôi'; }
   saveDraft(); renderAll(); reanalyze();
 }
 function defaultOpts(){ return {n_per_slide: 0, slides_per_file: 0, ar_label: '4:3', slide_size: '16:9', channel_filter: ALL.ch, city_filter: ALL.city, district_filter: ALL.dist,
@@ -873,11 +880,11 @@ function renderSide(){
     $('#bGuide').onclick = () => modal('Thứ tự thao tác', `<ol style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px"><li>Nguồn: chọn kênh / tỉnh / quận, thêm thư mục ảnh (kéo thả được).</li><li>Mẫu: chọn mẫu slide và ảnh nền; kéo thả phần tử trên slide để chỉnh.</li><li>Dấu: bật đóng dấu ngày giờ / mini-map.</li><li>Bấm <b>Xuất PPTX</b> — ảnh được tải lên, máy chủ dựng slide, bạn tải file về.</li></ol>`);
     s.querySelectorAll('[data-rmf]').forEach(b => b.onclick = () => { const i = +b.dataset.rmf; S.folders[i].items.forEach(x => S.files.delete(x.rel)); S.folders.splice(i, 1); renderSide(); reanalyze(); });
   } else if (S.tab === 'mau'){
-    const kinds = {builtin: 'Có sẵn', shared: 'Mẫu chung', mine: 'Mẫu của tôi'};
+    const kinds = {default: 'web + AI dùng', builtin: 'Có sẵn', shared: 'Mẫu chung', mine: 'Mẫu của tôi'};
     s.innerHTML = `<h2>Mẫu slide</h2>
       <div class="g2">${S.presets.map(p => `<button class="pick ${p.id === S.presetId ? 'on' : ''}" data-preset="${esc(p.id)}"><span class="pv" style="${presetThumb(p)}"></span><b class="small">${esc(p.name)}</b><span class="tiny muted">${kinds[p.kind]}</span></button>`).join('')}</div>
       <button class="btn" id="bSaveP" style="justify-content:center;border-style:dashed">Lưu bố cục hiện tại thành mẫu…</button>
-      <button class="btn" id="bAiDef" style="justify-content:center" title="Gemini, Claude… xuất cho bạn sẽ dùng đúng mẫu, ảnh nền và tuỳ chọn đang thấy ở đây">Đặt làm mặc định cho AI</button>
+      <button class="btn" id="bAiDef" style="justify-content:center" title="Mở web lần sau và Gemini, Claude… xuất cho bạn đều dùng đúng mẫu, ảnh nền, màu chữ đang thấy ở đây">Đặt làm mặc định (web + AI)</button>
       ${S.me && ['admin', 'super_admin'].includes(S.me.role) ? '<button class="btn sm" id="bAiDefAll" style="justify-content:center" title="Ai chưa đặt mặc định riêng thì AI xuất theo bản này">Đặt làm mặc định chung (cả công ty)</button>' : ''}
       <div class="tiny muted" id="aiDefInfo" style="margin-top:-4px">${aiDefText()}</div>
       ${S.presets.find(p => p.id === S.presetId && p.kind === 'mine') ? `<button class="btn danger sm" id="bDelP">Xoá mẫu «${esc(S.presetName)}»</button>` : ''}
@@ -895,7 +902,8 @@ function renderSide(){
     $('#bAiDef').onclick = async () => {
       try {
         const r = await api('/me/agent-default', {method: 'PUT', json: {preset: {layout: S.layout, opts: S.opts}, preset_name: S.presetName || 'Mặc định của tôi', background: S.bg || ''}});
-        S.aiDef = {default: r.default, scope: 'mine', updated_at: new Date().toISOString()}; toast('AI sẽ xuất theo mẫu, ảnh nền và tuỳ chọn này.');
+        await loadPresets(); S.presetId = 'default'; S.presetName = 'Mặc định của tôi'; S.dirty = false; saveDraft(); renderHeader(); renderSide();
+        toast('Đã đặt mặc định: web mở lên và AI xuất đều theo mẫu, ảnh nền, màu chữ này.');
         const el = $('#aiDefInfo'); if (el) el.textContent = aiDefText();
       } catch(e){ toast(e.message); } };
     if ($('#bAiDefAll')) $('#bAiDefAll').onclick = async () => {
@@ -903,7 +911,7 @@ function renderSide(){
       if (!(await modal('Mặc định chung cho cả công ty', `Mọi người <b>chưa đặt mặc định riêng</b> sẽ được AI xuất theo mẫu «${esc(S.presetName || 'hiện tại')}», ${S.bg ? 'nền ' + esc(S.bg.split('/').pop()) : 'nền trắng'} và tuỳ chọn đang thấy. Người đã đặt riêng giữ nguyên.`, [['Huỷ', 'btn', false], ['Đặt chung', 'btn pri', true]]))) return;
       try {
         await api('/admin/agent-default', {method: 'PUT', json: {preset: {layout: S.layout, opts: S.opts}, preset_name: S.presetName || 'Mặc định công ty', background: S.bg || ''}});
-        S.aiDef = await api('/me/agent-default'); toast('Đã đặt mặc định chung cho cả công ty.');
+        await loadPresets(); renderHeader(); renderSide(); toast('Đã đặt mặc định chung: ai chưa đặt riêng sẽ mở web và được AI xuất theo bản này.');
         const el = $('#aiDefInfo'); if (el) el.textContent = aiDefText();
       } catch(e){ toast(e.message); } };
     if (!S.aiDef) api('/me/agent-default').then(r => { S.aiDef = r; const el = $('#aiDefInfo'); if (el) el.textContent = aiDefText(); }).catch(() => {});
@@ -951,7 +959,7 @@ function renderSide(){
   }
   bindOpts(s);
 }
-function presetThumb(p){ return p.name === 'SALESKIT' ? 'background:linear-gradient(#fff 0 60%,#1e6ee8 60%)' : p.name === 'THE NELSON' ? 'background:#2c2419' : 'background:#fff'; }
+function presetThumb(p){ if (p.kind === 'default') return p.bg ? `background-image:url('api/files/backgrounds/${enc(p.bg)}')` : 'background:#fff'; return p.name === 'SALESKIT' ? 'background:linear-gradient(#fff 0 60%,#1e6ee8 60%)' : p.name === 'THE NELSON' ? 'background:#2c2419' : 'background:#fff'; }
 function bindOpts(root){
   root.querySelectorAll('[data-o]').forEach(i => {
     const ev = i.tagName === 'INPUT' && i.type === 'text' || i.classList.contains('inp') && i.tagName === 'INPUT' ? 'change' : 'change';
@@ -1007,7 +1015,7 @@ async function bgManageDlg(){
 }
 async function savePresetDlg(){
   const admin = ['admin', 'super_admin'].includes(S.me.role);
-  const r = await modal('Lưu mẫu lên máy chủ', `<label class="f">Tên mẫu (trùng tên thì ghi đè)<input class="inp" id="pName" value="${esc(S.presets.find(p => p.id === S.presetId && p.kind !== 'builtin') ? S.presetName : '')}" placeholder="vd Sales · CF tuần"></label>${admin ? '<label class="c"><input type="checkbox" id="pShared"> Mẫu chung cho mọi người</label>' : ''}<p class="small muted" style="margin:0">Lưu bố cục, tuỳ chọn và dấu ngày giờ hiện tại. App desktop cũng lưu được mẫu bằng menu tài khoản.</p>`,
+  const r = await modal('Lưu mẫu lên máy chủ', `<label class="f">Tên mẫu (trùng tên thì ghi đè)<input class="inp" id="pName" value="${esc(S.presets.find(p => p.id === S.presetId && !['builtin', 'default'].includes(p.kind)) ? S.presetName : '')}" placeholder="vd Sales · CF tuần"></label>${admin ? '<label class="c"><input type="checkbox" id="pShared"> Mẫu chung cho mọi người</label>' : ''}<p class="small muted" style="margin:0">Lưu bố cục, tuỳ chọn và dấu ngày giờ hiện tại. App desktop cũng lưu được mẫu bằng menu tài khoản.</p>`,
     [['Huỷ', 'btn', null], ['Lưu mẫu', 'btn pri', ov => { const n = ov.querySelector('#pName').value.trim(); if (!n){ toast('Nhập tên mẫu.'); return false; } return {name: n, shared: !!(ov.querySelector('#pShared') || {}).checked}; }]]);
   if (!r) return;
   try {
@@ -1378,7 +1386,7 @@ function renderDesignTab(s){
     <div class="card"><div class="h">Thông minh</div>
       <button class="btn" id="bAutoCol" style="justify-content:flex-start" title="Đen / trắng tuỳ nền dưới từng chữ">Chữ tự tương phản với ảnh nền</button>
       <button class="btn" id="bImport" style="justify-content:flex-start">Nhập mẫu từ file PowerPoint…</button>
-      <button class="btn" id="bLoadAi" style="justify-content:flex-start" title="Thiết kế mà Gemini / Claude… đang dùng khi xuất cho bạn">Mở thiết kế AI đang dùng</button>
+      <button class="btn" id="bLoadAi" style="justify-content:flex-start" title="Mặc định chung của web và Gemini / Claude… (gồm cả thiết kế AI vừa chỉnh)">Mở mặc định (web + AI)</button>
       <p class="tiny muted" style="margin:0">Ảnh mỗi slide tự xếp lưới theo số ảnh của điểm (Ảnh / slide = Tự). Chữ dài tự co cho vừa khung. Kéo phần tử sẽ tự hít vào mép, tâm slide và phần tử khác.</p></div>`;
   s.querySelectorAll('[data-tx]').forEach(b => b.onclick = () => TEXTS[b.dataset.tx]());
   s.querySelectorAll('[data-shp]').forEach(b => b.onclick = () => SHAPES.find(x => x[0] === b.dataset.shp)[3]());
@@ -1393,7 +1401,7 @@ function renderDesignTab(s){
     saveDraft(); renderSlide(); renderInsp(); toast(S.bg ? 'Mọi chữ tự chọn đen / trắng theo ảnh nền ngay dưới.' : 'Đã bật — chọn ảnh nền ở tab Mẫu để thấy chữ tự đổi màu.');
   };
   $('#bImport').onclick = importPptxDlg;
-  $('#bLoadAi').onclick = loadAiDesign;
+  $('#bLoadAi').onclick = async () => { await loadPresets(); if (!DEF) return toast('Chưa có mặc định — đang dùng mẫu «Báo cáo», nền trắng.'); if (S.dirty && !(await modal('Mở mặc định', 'Thay bố cục đang chỉnh bằng mặc định (web + AI)? Ctrl+Z để quay lại.', [['Huỷ', 'btn', false], ['Mở', 'btn pri', true]]))) return; await applyPreset('default', 'keepfilters'); S.dirty = false; setSel(null); renderAll(); };
 }
 function paintSel(col){
   const ids = selIds(); if (!ids.length) return toast('Chọn phần tử trên slide trước.');
@@ -1456,24 +1464,11 @@ async function importPptxDlg(){
   toast(`Đã nhập slide ${d.slide_no}/${d.slides}: ${d.extras.length} phần tử${d.background ? ' + ảnh nền' : ''}.` + (d.notes.length ? ' ' + d.notes.join(' ') : ''));
   log('Đã nhập mẫu từ PowerPoint — chỉnh tiếp rồi lưu thành mẫu.');
 }
-async function loadAiDesign(){
-  let d; try { d = await api('/me/agent-default?full=1'); } catch(e){ return toast(e.message); }
-  if (!d.default) return toast('AI chưa có mặc định — đang dùng mẫu «Báo cáo», nền trắng.');
-  if (S.dirty && !(await modal('Mở thiết kế AI', 'Thay bố cục đang chỉnh bằng thiết kế AI đang dùng? (Ctrl+Z để quay lại)', [['Huỷ', 'btn', false], ['Mở', 'btn pri', true]]))) return;
-  pushUndo();
-  const keep = {channel_filter: S.opts.channel_filter, city_filter: S.opts.city_filter, district_filter: S.opts.district_filter};
-  S.layout = deep(d.preset.layout || {}); S.opts = Object.assign(defaultOpts(), deep(d.preset.opts || {}), keep);
-  S.opts.visible = Object.assign({image: true, avatar: true, title: true, info: true, channel: true}, S.opts.visible || {});
-  S.opts.fx = Object.assign(defaultFx(), S.opts.fx || {}); S.opts.qty_show = Object.assign({LCD: true, DP: true, DS: true, GP: true}, S.opts.qty_show || {});
-  S.bg = d.default.background || ''; S.presetName = d.default.preset_name || 'Thiết kế AI'; S.presetId = '';
-  setSel(null); saveDraft(); renderAll(); reanalyze();
-  toast(`Đã mở thiết kế AI (${d.scope === 'company' ? 'mặc định chung công ty' : 'của bạn'}). Chỉnh xong bấm «Đặt làm mặc định cho AI» ở tab Mẫu.`);
-}
 
 // ═══════════════════════ thanh trên ═══════════════════════
 function renderHeader(){
-  const kinds = {builtin: 'Có sẵn', shared: 'Mẫu chung', mine: 'Mẫu của tôi'};
-  $('#hdrPreset').innerHTML = ['builtin', 'shared', 'mine'].map(k => { const g = S.presets.filter(p => p.kind === k); return g.length ? `<optgroup label="${kinds[k]}">${g.map(p => `<option value="${esc(p.id)}" ${p.id === S.presetId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>` : ''; }).join('') + (S.presets.some(p => p.id === S.presetId) ? '' : `<option selected>${esc(S.presetName || 'Bố cục riêng')}</option>`);
+  const kinds = {default: 'Mặc định', builtin: 'Có sẵn', shared: 'Mẫu chung', mine: 'Mẫu của tôi'};
+  $('#hdrPreset').innerHTML = ['default', 'builtin', 'shared', 'mine'].map(k => { const g = S.presets.filter(p => p.kind === k); return g.length ? `<optgroup label="${kinds[k]}">${g.map(p => `<option value="${esc(p.id)}" ${p.id === S.presetId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>` : ''; }).join('') + (S.presets.some(p => p.id === S.presetId) ? '' : `<option selected>${esc(S.presetName || 'Bố cục riêng')}</option>`);
   const dept = S.opts && (S.opts.dept || (['saleskit', 'nelson'].includes(S.opts.slide_style) ? 'bd' : 'sales'));
   document.querySelectorAll('#segDept button').forEach(b => b.classList.toggle('on', b.dataset.d === dept));
   $('#hdrSub').textContent = (dept === 'bd' ? 'Báo cáo BD' : 'Báo cáo Sales') + ' · web';
