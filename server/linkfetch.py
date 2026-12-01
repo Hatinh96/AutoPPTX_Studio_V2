@@ -135,7 +135,7 @@ def normalize(link):
 
 def list_photos_info(link, workdir=None, max_files=MAX_FILES):
     """Như list_photos, thêm info {'folders', 'skipped_deep'} (thư mục đã đọc, thư mục bỏ qua vì quá sâu)."""
-    _info.d = {'folders': 0, 'skipped_deep': 0}
+    _info.d = {'folders': 0, 'skipped_deep': 0, 'renamed_dups': 0}
     try:
         p, out = list_photos(link, workdir, max_files)
         return p, out, dict(_info.d)
@@ -153,7 +153,30 @@ def list_photos(link, workdir=None, max_files=MAX_FILES):
             raise LinkError('Link có file nén — cần thư mục tạm để giải nén.')
         out = _expand_archives(out, workdir, max_files)
     out.sort(key=lambda e: e['rel'].lower())
-    return p, out
+    return p, _dedupe_names(out)
+
+
+def _dedupe_names(entries):
+    """Google Drive cho 2 file CÙNG TÊN trong một thư mục (vd ảnh tuần trước còn sót + ảnh mới). Trước đây tấm sau
+    bị bỏ âm thầm; giờ giữ cả hai: tấm sau đổi thành «HL1 (1) (2).jpg» (vẫn đúng mã), ghi renamed_from."""
+    seen = {e['rel'].casefold() for e in entries}
+    used, out = set(), []
+    for e in entries:
+        key = e['rel'].casefold()
+        if key in used:
+            stem, dot, ext = e['rel'].rpartition('.')
+            stem, ext = (stem, '.' + ext) if dot else (e['rel'], '')
+            k = 2
+            while f'{stem} ({k}){ext}'.casefold() in seen:
+                k += 1
+            new = f'{stem} ({k}){ext}'
+            seen.add(new.casefold())
+            e = {**e, 'rel': new, 'renamed_from': e['rel']}
+            key = new.casefold()
+            _note(renamed_dups=1)
+        used.add(key)
+        out.append(e)
+    return out
 
 
 def fetch(entry, limit=64 * 1024 * 1024):

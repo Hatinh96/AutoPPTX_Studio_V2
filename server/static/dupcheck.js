@@ -118,6 +118,27 @@
     const r = hashBitmap(bmp, 1); bmp.close && bmp.close();
     return {...r, dt};
   }
+  // Ảnh chụp lệch ≥ 5 ngày so với ngày giữa của đợt chụp (mỗi thư mục tuần «W48» / «Tuần 48», không có thì cả bộ ảnh)
+  // → có thể lẫn ảnh tuần trước. Không so hình — cùng điểm chụp mỗi tuần là bình thường. Giống máy chủ (date_outliers).
+  const OFF_WEEK_DAYS = 5;
+  const weekOf = seg => { const t = seg.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/Đ/g, 'D'); const m = /(?:WEEK|TUAN|W)\s*-?\s*(\d{1,2})(?!\d)/.exec(t); return m && +m[1] >= 1 && +m[1] <= 53 ? +m[1] : null; };
+  const fmtDay = d => new Date(d * 86400000).toLocaleDateString('vi-VN', {timeZone: 'UTC'});
+  function offDates(res, rels) {
+    const batches = new Map(), out = [];
+    for (const r of rels) {
+      const t = sec((res.get(r) || {}).dt); if (t == null) continue;
+      const segs = r.split('/').slice(0, -1), k = segs.findIndex(weekOf), key = k >= 0 ? segs.slice(0, k + 1).join('/') : '';
+      if (!batches.has(key)) batches.set(key, []);
+      batches.get(key).push([r, Math.floor(t / 86400)]);
+    }
+    for (const items of batches.values()) {
+      const ds = items.map(x => x[1]).sort((a, b) => a - b), mid = ds[Math.floor(ds.length / 2)];
+      const main = ds.filter(d => Math.abs(d - mid) < OFF_WEEK_DAYS);
+      for (const [rel, d] of items) if (Math.abs(d - mid) >= OFF_WEEK_DAYS)
+        out.push({rel, days: d - mid, date: fmtDay(d), main: fmtDay(main[0]) + ' – ' + fmtDay(main[main.length - 1])});
+    }
+    return out.sort((a, b) => a.days - b.days || (a.rel < b.rel ? -1 : 1));
+  }
   const sec = dt => { const m = /^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/.exec(dt || ''); return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000 : null; };
 
   async function scan(onProgress) {
@@ -159,7 +180,7 @@
     cross.sort((a, b) => (a.samePhoto === b.samePhoto ? 0 : a.samePhoto ? -1 : 1) || b.codes.length - a.codes.length);
     same.sort((a, b) => b.photos.length - a.photos.length);
     const dark = rels.filter(r => { const m = res.get(r).mean; return m != null && m < DARK_MEAN; });
-    return {checked: rels.length, hashed: keys.length, cross, same, dark, codeOf};
+    return {checked: rels.length, hashed: keys.length, cross, same, dark, off: offDates(res, rels), codeOf};
   }
 
   function removeFile(rel) {
@@ -192,14 +213,17 @@
     if (r.same.length) h += `<h3 style="margin:8px 0 0;font-size:13px">Cùng một tấm ảnh bị chép nhiều lần trong một điểm (${r.same.length} nhóm)</h3>${r.same.map(row).join('')}`;
     h += '<div class="tiny muted">Ảnh cùng một màn hình chụp cách nhau vài giây cho nhiều chiến dịch là bình thường — không tính là trùng.</div>';
     if (r.dark.length) h += `<h3 style="margin:8px 0 0;font-size:13px">Ảnh quá tối (${r.dark.length})</h3><div style="display:flex;gap:8px;flex-wrap:wrap">${r.dark.slice(0, 24).map(p => tile(p, r.codeOf.get(p))).join('')}</div>`;
-    if (!r.cross.length && !r.same.length && !r.dark.length) h += '<div class="small ok">Không thấy ảnh trùng hay ảnh quá tối.</div>';
+    if (r.off.length) h += `<h3 style="margin:8px 0 0;font-size:13px" class="warn">Ảnh chụp lệch ngày (${r.off.length}) — có thể lẫn ảnh tuần trước</h3>
+      <div class="tiny muted">Đợt chụp chính ${esc(r.off[0].main)}; các ảnh dưới đây chụp cách đó từ ${OFF_WEEK_DAYS} ngày trở lên (theo ngày giờ trong ảnh).</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${r.off.slice(0, 24).map(o => `<div style="display:flex;flex-direction:column;gap:2px">${tile(o.rel, r.codeOf.get(o.rel))}<span class="tiny warn">chụp ${esc(o.date)} (${o.days > 0 ? '+' : ''}${o.days} ngày)</span></div>`).join('')}${r.off.length > 24 ? `<span class="small muted">+${r.off.length - 24} ảnh</span>` : ''}</div>`;
+    if (!r.cross.length && !r.same.length && !r.dark.length && !r.off.length) h += '<div class="small ok">Không thấy ảnh trùng, ảnh quá tối hay ảnh lệch ngày.</div>';
     return h;
   }
 
   window.dupCheckDlg = async function () {
     if (!S.groups || !S.groups.length) return toast('Thêm thư mục ảnh trước (tab Nguồn).');
     let box = null;
-    const p = modal('Kiểm tra ảnh trùng / ảnh tối', '<div id="dupBox" class="small muted">Đang so ảnh…</div>', [['Đóng', 'btn', null]],
+    const p = modal('Kiểm tra ảnh trùng / ảnh tối / lệch ngày', '<div id="dupBox" class="small muted">Đang so ảnh…</div>', [['Đóng', 'btn', null]],
       {width: 760, onOpen: ov => { box = ov.querySelector('#dupBox'); }});
     const t0 = Date.now();
     let r;
@@ -215,7 +239,7 @@
       if (d) { removeFile(d.dataset.drop); box.querySelectorAll(`.dup-t[data-rel="${CSS.escape(d.dataset.drop)}"]`).forEach(t => { t.style.opacity = '.35'; t.querySelector('[data-drop]').disabled = true; t.querySelector('[data-drop]').textContent = 'Đã bỏ'; }); }
       if (g && g.dataset.go) { const i = S.groups.findIndex(x => x.code === g.dataset.go); if (i >= 0) { S.idx = i; renderSlide(); renderStrip(); toast('Đang xem điểm ' + g.dataset.go + ' trên slide.'); } }
     });
-    S.dupResult = {cross: r.cross.length, same: r.same.length, dark: r.dark.length, at: Date.now()};
+    S.dupResult = {cross: r.cross.length, same: r.same.length, dark: r.dark.length, off: r.off.length, at: Date.now()};
     await p;
   };
 })();

@@ -181,7 +181,7 @@ class GdriveCrawlTest(unittest.TestCase):
         finally:
             LF._get, LF.MAX_DEPTH = old_get, old_depth
         self.assertEqual(sorted(e['rel'] for e in out), ['LNK01_1.jpg', 'Plan A/LNK02_1.jpg', 'Plan B/LNK03_1.jpg'])
-        self.assertEqual(info, {'folders': 3, 'skipped_deep': 1})
+        self.assertEqual(info, {'folders': 3, 'skipped_deep': 1, 'renamed_dups': 0})
 
 
 class DesignServerTest(T.RemoteMcpTest):
@@ -605,7 +605,7 @@ class DesignServerTest(T.RemoteMcpTest):
         err, r = self.tool(at, 'autopptx_compare_list', {'codes': ['LNK01', 'LNK02', 'LNK05'], 'link': link})
         self.assertFalse(err, r)
         self.assertEqual(r['next']['tool'], 'autopptx_view_photos')
-        self.assertEqual(r['next']['calls'], [{'link': link, 'codes': ['LNK02'], 'max_per_code': 8, 'max_images': 24}])
+        self.assertEqual(r['next']['calls'], [{'link': link, 'codes': ['LNK02'], 'max_per_code': 24, 'max_images': 24}])
         self.assertIn('2 tivi', r['how'].replace('2–3 tivi', '2 tivi'))
         self.assertNotIn('photo_files', r['missing_photos'][0])
         d = self.mcp(at, 'tools/call', {'name': 'autopptx_view_photos', 'arguments': r['next']['calls'][0]})
@@ -616,6 +616,111 @@ class DesignServerTest(T.RemoteMcpTest):
         # chỉ có mã, không link ảnh → không dặn xem ảnh
         err, r = self.tool(at, 'autopptx_compare_list', {'codes': ['LNK02']})
         self.assertNotIn('next', r)
+
+    def test_campaign_folders_percent(self):
+        """Ảnh chia thư mục chiến dịch, tên có tỉ lệ: 100% → mọi điểm (cùng kênh, cùng chuỗi, cùng loại màn) phải có
+        ảnh; 10% → chỉ cần chụp mẫu; không ghi % → hỏi; chiến dịch chuỗi khác → không bắt điểm của list."""
+        from autopptx2.datasource import build_merged_groups
+        row = lambda c, name, ch, **q: {'Code_RP': c, 'Name': name, 'Channel': ch, **q}
+        master = {'HL1': row('HL1', 'Highlands Coffee A', 'Coffee', LCD=1, DP=2),
+                  'HL2': row('HL2', 'Highlands Coffee B', 'Coffee', DP=1),
+                  'HL3': row('HL3', 'Highlands Coffee C', 'Coffee', DP=1),
+                  'PL1': row('PL1', 'Phúc Long A', 'Coffee', DP=4),
+                  'DH1': row('DH1', 'ĐẠI HỌC X', 'University', DP=4, GP=12),
+                  'CD1': row('CD1', 'CAO ĐẲNG Y', 'University', DP=2)}
+        merged = build_merged_groups(master)
+        lst = [{'Code_RP': c} for c in ('HL1', 'HL2', 'HL3', 'DH1', 'CD1')]
+        W = 'W48/Coffee Shop & Milktea/'
+        rels = [W + 'FPT - G2 - 100%/HL1 (1).jpg', W + 'FPT - G2 - 100%/HL2 (1).jpg',      # HL3 chưa có ảnh
+                W + 'Edutalk - G2 - 10%/HL2 (2).jpg',                                       # 10%: 1/3 điểm là đủ
+                W + 'Kingsport - 10%/PL1 (1).jpg',                                          # chuỗi khác, ngoài list
+                W + 'Nhuận Tín_Vivo - 100%/PL1 (2).jpg',                                    # 100% chỉ Phúc Long
+                W + 'TPBank LX4/HL1 (2).jpg',                                               # không ghi %
+                'W48/University/DP LCD/Rohto - Ms. Mai - 100%/DH1 (1).jpg',
+                'W48/University/DP LCD/Rohto - Ms. Mai - 100%/CD1 (1).jpg',
+                'W48/University/DP LCD/Rohto - Ms. Mai - 100%/CD1 (2).jpg',
+                'W48/University/GP/Indomie - 30%/DH1 (2).jpg']
+        P = {p['plan']: p for p in self.S.plan_checks(rels, lst, master, merged)}
+        fpt = P['FPT - G2 - 100%']
+        self.assertEqual((fpt['status'], fpt['percent'], fpt['list_points'], fpt['need_points'], fpt['missing_codes']),
+                         ('missing', 100.0, 3, 3, ['HL3']))
+        self.assertEqual(fpt['fewer_photos_than_screens'], [{'code': 'HL1', 'photos': 1, 'screens': 3}])
+        self.assertEqual((P['Edutalk - G2 - 10%']['status'], P['Edutalk - G2 - 10%']['need_points']), ('ok', 1))
+        self.assertEqual(P['Kingsport - 10%']['status'], 'no_list_points')
+        self.assertEqual(P['Nhuận Tín_Vivo - 100%']['status'], 'no_list_points')      # không bắt 3 điểm Highlands
+        self.assertEqual(P['TPBank LX4']['status'], 'unknown_percent')
+        ro = P['Rohto - Ms. Mai - 100%']                                                # loại màn DP LCD: DH1 4 DP
+        self.assertEqual((ro['screen_type'], ro['status'], ro['list_points']), ('DP LCD', 'ok', 2))
+        self.assertEqual(ro['fewer_photos_than_screens'], [{'code': 'DH1', 'photos': 1, 'screens': 4}])
+        gp = P['Indomie - 30%']
+        self.assertEqual((gp['screen_type'], gp['list_points'], gp['need_points'], gp['status']), ('GP', 1, 1, 'ok'))
+        # không chia thư mục chiến dịch (không có %) → không có plans
+        self.assertIsNone(self.S.plan_checks(['W48/HL1 (1).jpg', 'W48/a/HL2 (1).jpg'], lst, master, merged))
+
+    def test_view_photos_all_and_offset(self):
+        """AI xem tới 24 ảnh mỗi mã; còn ảnh thì có next (offset) để xem tiếp — không kết luận khi chưa xem hết."""
+        _, tok = self.full_connect()
+        at = tok['access_token']
+        link = 'https://drive.google.com/drive/folders/abc'
+        d = self.mcp(at, 'tools/call', {'name': 'autopptx_view_photos', 'arguments': {
+            'link': link, 'codes': ['LNK01'], 'max_per_code': 1, 'max_images': 24}})
+        info = json.loads(d['result']['content'][0]['text'])
+        g = info['groups'][0]
+        self.assertEqual((g['photos_total'], g['shown_from'], g['shown_to'], g['photos_more']), (2, 1, 1, 1))
+        self.assertEqual(info['next']['args']['offset'], 1)
+        d = self.mcp(at, 'tools/call', {'name': 'autopptx_view_photos', 'arguments': info['next']['args']})
+        info = json.loads(d['result']['content'][0]['text'])
+        g = info['groups'][0]
+        self.assertEqual((g['shown_from'], g['shown_to'], g['photos_more']), (2, 2, 0))
+        self.assertNotIn('next', info)
+        self.assertIn('LNK01_2.jpg', d['result']['content'][1]['text'])
+
+    def test_same_name_photos_kept(self):
+        """Drive cho 2 file cùng tên trong 1 thư mục (ảnh tuần trước còn sót): giữ cả hai, tấm sau thêm « (2)»."""
+        lf = sys.modules.get('linkfetch')
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('lf_real', os.path.join(os.path.dirname(__file__), '..', 'server',
+                                                                               'linkfetch.py'))
+        L = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(L)
+        L._info.d = {'renamed_dups': 0}
+        try:
+            out = L._dedupe_names([{'rel': 'W48/HL1 (1).jpg', 'key': 'a'}, {'rel': 'W48/HL1 (1).jpg', 'key': 'b'},
+                                   {'rel': 'W48/HL1 (1) (2).jpg', 'key': 'c'}, {'rel': 'W48/HL1 (2).jpg', 'key': 'd'}])
+            self.assertEqual(L._info.d['renamed_dups'], 1)
+        finally:
+            L._info.d = None
+        self.assertEqual([(e['rel'], e['key']) for e in out],
+                         [('W48/HL1 (1).jpg', 'a'), ('W48/HL1 (1) (3).jpg', 'b'), ('W48/HL1 (1) (2).jpg', 'c'),
+                          ('W48/HL1 (2).jpg', 'd')])
+        self.assertEqual(out[1]['renamed_from'], 'W48/HL1 (1).jpg')
+        from autopptx2.pipeline import group_names
+        self.assertEqual(len(group_names([e['rel'] for e in out])['HL1']), 4)        # không mất tấm nào
+        self.assertIs(sys.modules.get('linkfetch'), lf)
+
+    def test_off_week_dates(self):
+        """Ảnh chụp lệch ≥ 5 ngày so với đợt chụp chính của thư mục tuần → nghi lẫn ảnh tuần trước."""
+        dt = {'W48/Plan/HL1 (1).jpg': '2026:11:29 09:00:00', 'W48/Plan/HL1 (2).jpg': '2026:11:30 10:00:00',
+              'W48/Plan/HL2 (1).jpg': '2026:11:29 11:00:00', 'W48/Plan/HL3 (1).jpg': '2026:11:22 08:00:00',
+              'W47/Plan/HL1 (1).jpg': '2026:11:22 09:00:00', 'W47/Plan/HL1 (2).jpg': '2026:11:23 09:00:00'}
+        code = {k: k.rsplit('/', 1)[1].split(' ')[0] for k in dt}
+        r = self.S.date_outliers(dt, code)
+        b = {x['folder']: x for x in r['batches']}
+        self.assertEqual((r['off_count'], b['W47']['off_count'], b['W48']['off_count']), (1, 0, 1))
+        self.assertEqual(b['W48']['off_photos'], [{'rel': 'W48/Plan/HL3 (1).jpg', 'date': '22/11/2026',
+                                                   'days_from_main': -7, 'code': 'HL3'}])
+        self.assertEqual((b['W48']['folder_week'], b['W48']['main_dates']), (48, '29/11/2026 – 30/11/2026'))
+        # thật: «REPORTW47_CANTHO» chụp CN 22 + T2 23/11 (khác tuần ISO) → không báo
+        r = self.S.date_outliers({'REPORTW47_CANTHO/a/X (1).jpg': '2026:11:22 09:00:00',
+                                  'REPORTW47_CANTHO/b/Y (1).jpg': '2026:11:23 15:00:00'})
+        self.assertEqual((r['off_count'], r['batches'][0]['folder_week']), (0, 47))
+        # AI: check_link có date_check
+        _, tok = self.full_connect()
+        err, chk = self.tool(tok['access_token'], 'autopptx_check_link',
+                             {'link': 'https://drive.google.com/drive/folders/abc'})
+        self.assertFalse(err, chk)
+        self.assertIn('date_check', chk)
+        self.assertEqual(chk['date_check']['off_count'], 0)
 
     def test_same_code_other_day_not_flagged(self):
         """Ảnh nghiệm thu chụp lại mỗi tuần (cùng mã RP, khác ngày) không phải ảnh trùng; chỉ báo khi khác mã RP."""

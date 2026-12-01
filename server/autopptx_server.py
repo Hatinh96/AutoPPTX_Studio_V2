@@ -967,6 +967,59 @@ def find_duplicates(hashes, code_of, dt_of=None, max_dist=DUP_MAX_DIST):
     return cross, same
 
 
+OFF_WEEK_DAYS = 5               # ảnh chụp lệch ≥ 5 ngày so với ngày giữa của đợt chụp → nghi lẫn ảnh tuần khác
+WEEK_SEG_RE = re.compile(r'(?:WEEK|TUAN|W)\s*-?\s*(\d{1,2})(?![0-9])')    # «REPORTW47_CANTHO», «Tuần 48», «Week 5»
+
+
+def _week_of_seg(seg):
+    t = unicodedata.normalize('NFD', str(seg)).upper()
+    t = ''.join(ch for ch in t if unicodedata.category(ch) != 'Mn').replace('Đ', 'D')
+    m = WEEK_SEG_RE.search(t)
+    return int(m.group(1)) if m and 1 <= int(m.group(1)) <= 53 else None
+
+
+def date_outliers(dt_of, code_of=None, gap_days=OFF_WEEK_DAYS):
+    """Ảnh có ngày chụp (EXIF) lệch xa đợt chụp chính → có thể lẫn ảnh tuần trước / tuần khác.
+
+    Mỗi thư mục tuần (tên có W47 / Tuần 47 / Week 47…; không có thì cả link) là một đợt: lấy NGÀY GIỮA (trung vị)
+    của mọi ảnh trong đợt, ảnh lệch ≥ gap_days ngày thì báo. Chụp Chủ nhật sang thứ Hai (vd W47: 22–23/11) không
+    tính; ảnh tuần trước (lệch ~7 ngày) bị bắt. Không so hình — cùng điểm chụp mỗi tuần là bình thường."""
+    code_of = code_of or {}
+    batches = {}
+    for rel, dt in dt_of.items():
+        try:
+            d = datetime.datetime.strptime(str(dt)[:10], '%Y:%m:%d').date()
+        except ValueError:
+            continue
+        segs = rel.split('/')[:-1]
+        k = next((i for i, sg in enumerate(segs) if _week_of_seg(sg)), None)
+        key = '/'.join(segs[:k + 1]) if k is not None else ''
+        batches.setdefault(key, []).append((rel, d))
+    out = []
+    for key, items in sorted(batches.items()):
+        ds = sorted(d for _, d in items)
+        mid = ds[len(ds) // 2]
+        off = sorted(((rel, d, (d - mid).days) for rel, d in items if abs((d - mid).days) >= gap_days),
+                     key=lambda x: (x[1], x[0]))
+        main = [d for _, d in items if abs((d - mid).days) < gap_days]
+        g = {'folder': key or '(cả link)', 'photos': len(items),
+             'main_dates': f'{min(main):%d/%m/%Y} – {max(main):%d/%m/%Y}' if main else '',
+             'iso_week': mid.isocalendar()[1], 'off_count': len(off),
+             'off_photos': [{'rel': r, 'date': f'{d:%d/%m/%Y}', 'days_from_main': n, 'code': code_of.get(r, '')}
+                            for r, d, n in off[:60]]}
+        wk = _week_of_seg(key.rsplit('/', 1)[-1]) if key else None
+        if wk:
+            g['folder_week'] = wk
+        if off:
+            codes = {}
+            for r, _, _ in off:
+                codes[code_of.get(r) or '?'] = codes.get(code_of.get(r) or '?', 0) + 1
+            g['off_codes'] = codes
+        out.append(g)
+    return {'state': 'ready', 'checked': sum(len(v) for v in batches.values()),
+            'off_count': sum(g['off_count'] for g in out), 'batches': out}
+
+
 GEO_PREFETCH_MAX = 400          # số điểm (ô ~110 m) tra sẵn địa chỉ tối đa mỗi link
 GEO_PREFETCH_PHOTOS = 6000      # số ảnh đọc toạ độ tối đa mỗi link
 
@@ -1035,6 +1088,8 @@ def geo_prefetch(st):
             st['dups'] = {'state': 'ready', 'checked': len(hashes), 'not_checked': max(0, n_all - len(hashes)),
                           'cross_code': cross[:60], 'same_code': same[:60],
                           'cross_count': len(cross), 'same_count': len(same)}
+            code_dt = {r: c for c, rs in P.group_names(list(dt_of)).items() for r in rs}
+            st['dates'] = date_outliers(dt_of, code_dt)
         except Exception as e:
             st['dups'] = {'state': 'error', 'msg': type(e).__name__}
         finally:
@@ -1193,7 +1248,7 @@ def links_state(links, wait):
         entries = sts[0]['entries']
     else:
         entries = [{**e, 'rel': f'Link {i}/' + e['rel']} for i, st in enumerate(sts, 1) for e in st['entries']]
-    info = {k: sum((st.get('info') or {}).get(k, 0) for st in sts) for k in ('folders', 'skipped_deep')}
+    info = {k: sum((st.get('info') or {}).get(k, 0) for st in sts) for k in ('folders', 'skipped_deep', 'renamed_dups')}
     return {'state': 'ready', 'prov': ','.join(dict.fromkeys(st['prov'] for st in sts)), 'entries': entries,
             'info': info, 'exif': _merge_exif([st.get('exif') for st in sts]), 'sts': sts}
 
@@ -1249,6 +1304,78 @@ def filter_folders(entries, folders):
                 out.append(e)
                 break
     return out
+
+
+PLAN_PCT_RE = re.compile(r'(\d{1,3}(?:[.,]\d+)?)\s*%')
+PLAN_TYPE_RE = re.compile(r'(?<![A-Z0-9])(DP|LCD|GP|DS|LED)(?![A-Z0-9])')
+
+
+def plan_checks(rels, list_rows, master, merged):
+    """Ảnh chia theo thư mục CHIẾN DỊCH (vd «Kênh/DP LCD/Rohto_V.Rohto - Ms. Mai - 100%/MÃ (1).jpg»).
+
+    Tên thư mục có «N%» = tỉ lệ điểm phải chụp nghiệm thu tuần đó: 100% → mọi điểm trong list cùng kênh (và cùng
+    loại màn nếu thư mục cha ghi DP / LCD / GP…) phải có ảnh trong thư mục; 10%, 30%… → chỉ cần khoảng N% số điểm.
+    Không có % → không rõ tỉ lệ (hỏi người dùng). Trả None khi ảnh không chia theo chiến dịch.
+    """
+    import math
+    from autopptx2.datasource import match_row, clean, to_qty, screen_qty
+    P = _pipeline()
+    by_dir = {}
+    for r in rels:
+        by_dir.setdefault(r.rpartition('/')[0], []).append(r)
+    if not any(PLAN_PCT_RE.search(d.rsplit('/', 1)[-1]) for d in by_dir):
+        return None
+    pts = {}
+    for rec in list_rows or []:
+        c = str((rec or {}).get('Code_RP') or '').strip().upper()
+        row, mc, kind = match_row(c, master, merged) if c else (None, None, 'none')
+        if c and row and kind != 'none':
+            pts.setdefault(str(mc or c).upper(), row)
+    chan = lambda row: str(clean((row or {}).get('Channel')) or '').strip()
+
+    def brand(row):       # chuỗi / thương hiệu = chữ đầu tên điểm (Highlands, Phúc Long, KFC…) — FILE TỔNG không có cột riêng
+        w = unicodedata.normalize('NFD', str(clean((row or {}).get('Name')) or '')).casefold().split()
+        return ''.join(ch for ch in (w[0] if w else '') if unicodedata.category(ch) != 'Mn')
+    plans = []
+    for d in sorted(by_dir, key=lambda x: x.casefold()):
+        rs = by_dir[d]
+        name = d.rsplit('/', 1)[-1]
+        m = PLAN_PCT_RE.findall(name)
+        pct = float(m[-1].replace(',', '.')) if m else None
+        types = sorted({t for seg in d.split('/')[:-1] for t in PLAN_TYPE_RE.findall(seg.upper())})
+        have, scope = {}, set()
+        for code, fs in P.group_names(rs).items():
+            row, mc, kind = match_row(code, master, merged)
+            key = str(mc or code).upper() if row and kind != 'none' else code.upper()
+            have[key] = have.get(key, 0) + len(fs)
+            if row and kind != 'none':
+                scope.add((chan(row), brand(row)))
+        n_type = lambda row: (sum(to_qty(row.get(t)) for t in types) if types else screen_qty(row))
+        # điểm của list mà chiến dịch này phải phủ: cùng kênh + cùng chuỗi với điểm đã có ảnh trong thư mục,
+        # (và có loại màn của thư mục) — chiến dịch chỉ chạy Phúc Long thì không bắt điểm Highlands
+        targets = [c for c, row in pts.items() if (chan(row), brand(row)) in scope and (not types or n_type(row) > 0)]
+        with_ph = [c for c in targets if have.get(c)]
+        item = {'folder': d, 'plan': name, 'percent': pct, 'screen_type': ' '.join(types), 'photos': len(rs),
+                'points_with_photos': len(have), 'list_points': len(targets),
+                'list_points_with_photos': len(with_ph), 'points_outside_list': len([c for c in have if c not in pts])}
+        if pct is None:
+            item['status'] = 'unknown_percent'
+        elif not targets:
+            item['status'] = 'no_list_points'
+        else:
+            item['need_points'] = max(1, math.ceil(pct * len(targets) / 100 - 1e-9))
+            # chụp mẫu (< 100%): đủ khi đủ số điểm có ảnh, kể cả điểm ngoài list; 100%: từng điểm của list
+            got = len(with_ph) if pct >= 100 else len(have)
+            item['status'] = 'ok' if got >= item['need_points'] else 'missing'
+            if pct >= 100:
+                item['missing_codes'] = [c for c in targets if not have.get(c)][:50]
+                # 100%: điểm có ảnh nhưng ít ảnh hơn số màn (loại màn của thư mục) → AI xem ảnh đếm màn
+                under = [{'code': c, 'photos': have[c], 'screens': int(n_type(pts[c]))} for c in with_ph
+                         if n_type(pts[c]) > have[c]]
+                if under:
+                    item['fewer_photos_than_screens'] = under[:50]
+        plans.append(item)
+    return plans
 
 
 def dup_summary(items, multi=False):
@@ -1846,6 +1973,8 @@ REMOTE_MCP_INSTRUCTIONS = (
     'Muốn thêm chữ / logo / khung / đổi vị trí, màu trên slide (như Canva) thì dùng autopptx_design. '
     'Người dùng gửi LIST BÁN HÀNG (Excel) để so với tool / FILE TỔNG / ảnh: autopptx_compare_list; điểm bị báo thiếu '
     'mà đã có ảnh thì xem ảnh bằng autopptx_view_photos (theo next.calls) đếm số tivi thật — 1 ảnh có thể chụp 2 màn. '
+    'Ảnh thường chia thư mục theo chiến dịch, tên có tỉ lệ chụp nghiệm thu («… - 100%», «… - 10%»): ĐỌC TÊN THƯ MỤC — '
+    '100% thì mọi điểm phải có ảnh, 10% / 30% chỉ chụp mẫu nên không báo từng điểm thiếu (xem plans trong kết quả). '
     'Nhiều link (vd mỗi khu vực một link): truyền links=[…] để gộp. Link có nhiều plan / thư mục con: '
     'autopptx_check_link trả folders — hỏi xuất chung, mỗi plan một file (split_by_folder) hay chỉ vài plan (folders). '
     'XÁC NHẬN MỘT LẦN: trước lần xuất ĐẦU TIÊN trong cuộc trò chuyện, gọi autopptx_get_default + '
@@ -1890,7 +2019,8 @@ REMOTE_TOOLS = [
      'điểm tạm off, và mã CÓ ẢNH NHƯNG KHÔNG NẰM TRONG LIST. Người dùng gửi file Excel: tự đọc cột Code_RP / mã '
      'điểm trong file rồi truyền codes; hoặc file nằm trên Drive / OneDrive thì truyền list_link. Không xuất gì. '
      '«Thiếu ảnh» ở đây đếm theo SỐ TẤM ẢNH — 1 ảnh có thể chụp 2 tivi: có link ảnh thì gọi tiếp autopptx_view_photos '
-     'với codes = verify_codes để nhìn ảnh, đếm số màn thật rồi mới kết luận thiếu.',
+     'theo next.calls để nhìn ảnh, đếm số màn thật rồi mới kết luận thiếu. Ảnh chia thư mục chiến dịch có tỉ lệ '
+     '(«- 100%», «- 10%») thì kết quả có plans: đánh giá thiếu theo từng plan (10% chỉ cần chụp mẫu).',
      _O(codes={'type': 'array', 'items': {'type': 'string'},
                'description': 'Mã điểm (Code_RP) trong list bán hàng, đọc từ file người dùng gửi'},
         list_link=_T('Link file Excel list bán hàng trên Google Drive / OneDrive / Google Sheets (thay cho codes)'),
@@ -1965,7 +2095,9 @@ REMOTE_TOOLS = [
      _O(['link'], link=_LINK,
         codes={'type': 'array', 'items': {'type': 'string'}, 'description': 'Chỉ xem các Code_RP này (tuỳ chọn)'},
         max_images=_I('Tổng số ảnh trả về, 1–24 (mặc định 8 — ít ảnh thì AI phân tích nhanh hơn)'),
-        max_per_code=_I('Số ảnh mỗi mã, 1–8 (mặc định 3)')), 'mt_view_photos'),
+        max_per_code=_I('Số ảnh mỗi mã, 1–24 (mặc định 3; kiểm tra thiếu ảnh thì 24 để xem hết)'),
+        offset=_I('Bỏ qua N ảnh đầu của mỗi mã — xem tiếp khi kết quả báo photos_more (dùng next trong kết quả)')),
+     'mt_view_photos'),
     ('autopptx_design',
      'THIẾT KẾ slide kiểu Canva cho các lần xuất của người dùng này: xem (action=get) và thêm / sửa / xoá phần tử '
      '(action=apply): chữ (có biến {ten_diem}, {dia_chi}, {ngay}, {tuan}…), hình chữ nhật / bo góc / tròn, đường kẻ, '
@@ -3543,7 +3675,7 @@ class Handler(BaseHTTPRequestHandler):
             if not codes:
                 raise ApiError(400, 'Cần codes (danh sách Code_RP trong list bán hàng) hoặc list_link (file Excel).')
             list_rows = [{'Code_RP': c} for c in codes]
-        groups, photos_state = {}, 'none'
+        groups, photos_state, rels = {}, 'none', []
         links = req_links(d, required=False)
         if links:
             try:
@@ -3556,10 +3688,12 @@ class Handler(BaseHTTPRequestHandler):
             if st['state'] != 'ready':
                 return self.send_json({'ok': True, 'state': 'preparing',
                                        'msg': 'Đang tải / giải nén ảnh trong link — gọi lại sau khoảng 10 giây.'})
-            groups = P.group_names([e['rel'] for e in filter_folders(st['entries'], d.get('folders'))])
+            rels = [e['rel'] for e in filter_folders(st['entries'], d.get('folders'))]
+            groups = P.group_names(rels)
             photos_state = 'checked'
         elif isinstance(d.get('files'), list):          # trang web: tên ảnh trên máy người dùng (chưa tải lên)
-            groups = P.group_names([str(f) for f in d['files'] if isinstance(f, str)][:20000])
+            rels = [str(f) for f in d['files'] if isinstance(f, str)][:20000]
+            groups = P.group_names(rels)
             photos_state = 'checked'
         off = {}
         for r in getattr(ex, 'off_rows', None) or []:
@@ -3607,6 +3741,7 @@ class Handler(BaseHTTPRequestHandler):
                'missing_photos': miss[:lim], 'not_in_file_tong': nim[:lim], 'off': offl[:lim],
                'extra_photo_codes': extra[:lim], 'ok_codes': [r['code'] for r in okl][:2000],
                'verify_codes': verify[:200], 'verify_sites': sum(1 for r in miss if r.get('photo_codes')),
+               'plans': plan_checks(rels, list_rows, master, merged) if rels else None,
                'truncated': any(len(x) > lim for x in (miss, nim, offl, extra))}
         with _write_lock:
             audit(con, u['id'], 'compare-list', f'{rep_["n_list"]} mã · {rep_["n_missing_sites"]} thiếu ảnh · '
@@ -3756,7 +3891,7 @@ class Handler(BaseHTTPRequestHandler):
         d = self.read_json()
         LF = _linkfetch()
         P = _pipeline()
-        from autopptx2.datasource import screen_qty, _quantity_text, expected_photo_count
+        from autopptx2.datasource import screen_qty, _quantity_text, expected_photo_count, to_qty
         st = links_state(req_links(d), float(d.get('wait', 600) or 0))
         if st['state'] == 'error':
             raise ApiError(400, st['error'])
@@ -3767,10 +3902,14 @@ class Handler(BaseHTTPRequestHandler):
         by_rel = {e['rel']: e for e in entries}
         groups = P.group_names(list(by_rel))
         want = [re.sub(r'\s+', '', str(c)).upper() for c in (d.get('codes') or []) if str(c).strip()]
-        per = max(1, min(8, int(d.get('max_per_code') or 4)))
+        per = max(1, min(24, int(d.get('max_per_code') or 4)))
         total = max(1, min(24, int(d.get('max_images') or 8)))
+        offset = max(0, int(d.get('offset') or 0))          # xem tiếp: bỏ qua N ảnh đầu của mỗi mã
         size = max(256, min(1280, int(d.get('size') or 640)))
         codes = [c for c in groups if not want or c.upper() in want]
+        # xem trong thư mục chiến dịch có loại màn (vd «…/DP LCD/…»): số màn cần chỉ tính loại đó
+        ftypes = sorted({t for f in d.get('folders') or [] for seg in str(f).split('/')[:-1]
+                         for t in PLAN_TYPE_RE.findall(seg.upper())})
         row_x = self.excel_for(con, u['id'])
         src = sources_cached(con, row_x) if row_x else None
         out, used = [], 0
@@ -3782,7 +3921,8 @@ class Handler(BaseHTTPRequestHandler):
                 row, _, _ = match_row_cached(src, code)
             files = groups[code]
             imgs = []
-            for rel in files[:min(per, total - used)]:
+            part = files[offset:offset + min(per, total - used)]
+            for rel in part:
                 try:
                     im = Image.open(io.BytesIO(LF.fetch(by_rel[rel])))
                     im = ImageOps.exif_transpose(im)
@@ -3797,9 +3937,13 @@ class Handler(BaseHTTPRequestHandler):
                     imgs.append({'rel': rel, 'error': type(e).__name__})
             out.append({'code': code, 'name': str((row or {}).get('Name') or ''),
                         'screens': screen_qty(row) if row else None,
-                        'required': expected_photo_count(row) if row else None,
+                        'required': (sum(to_qty(row.get(t)) for t in ftypes) if ftypes else expected_photo_count(row))
+                        if row else None,
+                        'screen_type': ' '.join(ftypes),
                         'screens_text': _quantity_text(row, len(files)) if row else '',
-                        'photos_total': len(files), 'images': imgs})
+                        'photos_total': len(files), 'shown_from': offset + 1 if part else 0,
+                        'shown_to': offset + len(part), 'photos_more': max(0, len(files) - offset - len(part)),
+                        'images': imgs})
         return self.send_json({'ok': True, 'groups': out, 'codes_total': len(groups),
                                'codes_not_shown': [c for c in codes if c not in {g['code'] for g in out}][:200]})
 
@@ -4311,7 +4455,26 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         fs = lst.get('folders') or {}
         out['folders'] = fs
         out['links'] = lst.get('links')
+        try:
+            sts = [_link_lists.get(l) or {} for l in req_links(body)]
+            dd = [st_.get('dates') for st_ in sts]
+            if all(dd):
+                n_off = sum(x['off_count'] for x in dd)
+                out['date_check'] = {'checked': sum(x['checked'] for x in dd), 'off_count': n_off,
+                                     'batches': [dict(b, link=i) if len(dd) > 1 else b
+                                                 for i, x in enumerate(dd, 1) for b in x['batches']][:20]}
+                out['date_check']['note'] = (
+                    f'⚠️ {n_off} ảnh có ngày chụp lệch ≥ {OFF_WEEK_DAYS} ngày so với đợt chụp chính (main_dates) — có '
+                    'thể LẪN ẢNH TUẦN TRƯỚC / tuần khác. Báo người dùng (mã, ngày chụp) và hỏi giữ hay bỏ trước khi '
+                    'xuất. Cùng điểm chụp mỗi tuần là bình thường — chỉ ngày chụp lệch mới đáng ngờ.' if n_off else
+                    'Ngày chụp các ảnh khớp một đợt chụp (không thấy ảnh tuần khác).')
+        except ApiError:
+            pass
         info = lst.get('info') or {}
+        if info.get('renamed_dups'):
+            out['same_name_note'] = (f'{info["renamed_dups"]} ảnh TRÙNG TÊN với ảnh khác trong cùng thư mục Drive (vd ảnh '
+                                     'tuần trước còn sót) — máy chủ giữ cả hai, tấm sau đổi tên thêm « (2)». Báo người '
+                                     'dùng kiểm tra, xem date_check để biết tấm nào khác ngày.')
         if info.get('skipped_deep'):
             out['warning'] = (f'{info["skipped_deep"]} thư mục nằm sâu quá 10 cấp nên KHÔNG được đọc — báo người dùng '
                               'gửi link thư mục con sâu hơn.')
@@ -4338,7 +4501,7 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             # chia mã thành từng lượt ≤ 24 ảnh (giới hạn mỗi lần autopptx_view_photos)
             batches, cur, n = [], [], 0
             for r in d.get('missing_photos') or []:
-                k = min(int(r.get('photos') or 0), 8)
+                k = min(int(r.get('photos') or 0), 24)
                 pcs = [c for c in r.get('photo_codes') or [] if not any(c in b for b in batches) and c not in cur]
                 if not pcs:
                     continue
@@ -4356,7 +4519,35 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                         'điểm: ≥ cần → đủ («1 ảnh chụp 2 màn»); vẫn thiếu → thiếu bao nhiêu màn; ảnh mờ / màn tắt → ghi '
                         'rõ. Điểm 0 ảnh thì chắc chắn thiếu, không cần xem. Báo kết quả SAU KHI đã đếm. ' + d['how'])
             d['next'] = {'tool': 'autopptx_view_photos',
-                         'calls': [{**base, 'codes': b, 'max_per_code': 8, 'max_images': 24} for b in batches[:20]]}
+                         'calls': [{**base, 'codes': b, 'max_per_code': 24, 'max_images': 24} for b in batches[:20]]}
+        plans = d.get('plans')
+        if plans:
+            # ảnh chia theo thư mục chiến dịch: tỉ lệ chụp nằm trong tên thư mục — đánh giá theo từng plan
+            cnt = {}
+            for p in plans:
+                cnt[p['status']] = cnt.get(p['status'], 0) + 1
+            d['plans_summary'] = cnt
+            base = {k: body[k] for k in ('link', 'links') if body.get(k)}
+            calls = [{**base, 'folders': [p['folder']], 'codes': [x['code'] for x in p['fewer_photos_than_screens']][:24],
+                      'max_per_code': 24, 'max_images': 24}
+                     for p in plans if p.get('fewer_photos_than_screens')]
+            d['how'] = (
+                'ẢNH CHIA THEO THƯ MỤC CHIẾN DỊCH (plans) — tên thư mục có «N%» là tỉ lệ điểm phải chụp nghiệm thu '
+                'tuần đó. ĐÁNH GIÁ THIẾU THEO plans, KHÔNG theo missing_photos (missing_photos cộng ảnh của mọi '
+                'chiến dịch rồi so với tổng số màn — chỉ để tham khảo). Từng plan: percent=100 → mọi điểm trong list '
+                'cùng kênh + cùng chuỗi (+ cùng loại màn screen_type) phải có ảnh trong thư mục: báo missing_codes; '
+                'fewer_photos_than_screens = điểm có ít ảnh hơn số màn loại đó → '
+                + (f'xem ảnh theo {len(calls)} lượt trong next.calls, đếm số màn khác nhau (1 ảnh có thể chụp 2 tivi; '
+                   'chụp lại cùng 1 màn chỉ tính 1) rồi mới kết luận; ' if calls else 'xem ảnh đếm màn trước khi kết '
+                   'luận; ') +
+                'percent < 100 (10%, 30%…) → CHỤP MẪU: chỉ cần need_points điểm có ảnh, KHÔNG báo từng điểm thiếu; '
+                'status=missing → báo plan đó thiếu mẫu (có / cần). status=unknown_percent (tên không ghi %) → hỏi '
+                'người dùng tỉ lệ của plan. status=no_list_points → plan chạy ở điểm ngoài list (chuỗi khác) — nhắc '
+                'nhẹ. Báo ngắn gọn: bao nhiêu plan đủ / thiếu, liệt kê plan thiếu kèm điểm thiếu của plan 100%; '
+                'thêm mã không có trong FILE TỔNG. Rồi hỏi có muốn xuất báo cáo không.')
+            d.pop('next', None)
+            if calls:
+                d['next'] = {'tool': 'autopptx_view_photos', 'calls': calls[:20]}
         return d
 
     def mt_check_names(self, a):
@@ -4497,26 +4688,39 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
     def mt_view_photos(self, a):
         body = {'link': a.get('link'), 'links': a.get('links') or [], 'folders': a.get('folders') or [],
                 'codes': a.get('codes') or [], 'wait': MCP_WAIT,
-                'max_images': a.get('max_images') or 8, 'max_per_code': a.get('max_per_code') or 3}
+                'max_images': a.get('max_images') or 8, 'max_per_code': a.get('max_per_code') or 3,
+                'offset': a.get('offset') or 0}
         if isinstance(body['codes'], str):
             body['codes'] = [c for c in re.split(r'[,;\s]+', body['codes']) if c]
-        d = self.loop('POST', '/link/photos', body, timeout=120)
+        d = self.loop('POST', '/link/photos', body, timeout=180)
         if d.get('state') == 'preparing':
             return {'state': 'preparing', 'msg': d.get('msg'),
                     'next': 'Gọi lại autopptx_view_photos với cùng link sau khoảng 10 giây.'}
-        summary = [{k: g.get(k) for k in ('code', 'name', 'screens', 'required', 'screens_text', 'photos_total')}
+        summary = [{k: g.get(k) for k in ('code', 'name', 'screens', 'required', 'screen_type', 'screens_text', 'photos_total',
+                                          'shown_from', 'shown_to', 'photos_more')}
                    for g in d.get('groups') or []]
+        more = [g for g in summary if g.get('photos_more')]
+        extra = {}
+        if more:      # còn ảnh chưa xem: chỉ đường xem tiếp, AI không được kết luận khi chưa xem hết
+            extra['not_all_shown'] = (f'Còn {sum(g["photos_more"] for g in more)} ảnh chưa xem của '
+                                      f'{", ".join(g["code"] for g in more)} — gọi tiếp next trước khi kết luận.')
+            extra['next'] = {'tool': 'autopptx_view_photos',
+                             'args': {**{k: a[k] for k in ('link', 'links', 'folders') if a.get(k)},
+                                      'codes': [g['code'] for g in more], 'offset': more[0]['shown_to'],
+                                      'max_per_code': 24, 'max_images': 24}}
         content = [{'type': 'text', 'text': json.dumps({
-            'groups': summary, 'codes_total': d.get('codes_total'), 'codes_not_shown': d.get('codes_not_shown'),
+            'groups': summary, 'codes_total': d.get('codes_total'), 'codes_not_shown': d.get('codes_not_shown'), **extra,
             'how': 'Đếm số tivi / màn hình (LCD, DP, standee điện tử…) THẤY RÕ trong từng ảnh dưới đây. Một ảnh có thể '
                    'chụp nhiều màn (vd 2 tivi cạnh nhau); nhiều ảnh chụp lại CÙNG một màn chỉ tính 1. So với required '
-                   '(số ảnh / màn cần theo FILE TỔNG) của mã: đủ khi số màn khác nhau đã có ảnh ≥ required. Báo người '
+                   '(số màn cần theo FILE TỔNG; xem trong thư mục loại màn thì chỉ tính loại đó — screen_type) của mã: '
+                   'đủ khi số màn khác nhau đã có ảnh ≥ required. Báo người '
                    'dùng theo từng mã: cần / thấy bao nhiêu màn, ảnh mờ, màn tắt; không tự kết luận khi ảnh không rõ.'},
             ensure_ascii=False, indent=1)}]
         for g in d.get('groups') or []:
             for im in g.get('images') or []:
                 need = g.get('required') if g.get('required') is not None else g.get('screens')
-                label = f"{g['code']} · cần {need if need is not None else '?'} màn · {im['rel']}"
+                label = (f"{g['code']} · cần {need if need is not None else '?'} màn"
+                         f"{' ' + g['screen_type'] if g.get('screen_type') else ''} · {im['rel']}")
                 if im.get('data'):
                     content += [{'type': 'text', 'text': label},
                                 {'type': 'image', 'data': im['data'], 'mimeType': 'image/jpeg'}]

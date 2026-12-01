@@ -41,6 +41,8 @@
     if ((r.channels || []).length > 1) {
       h += `<table class="tbl small" style="width:100%;border-collapse:collapse"><tr style="text-align:left"><th>Kênh</th><th>Điểm</th><th>Đủ</th><th>Thiếu</th><th>Ảnh cần / có</th></tr>${r.channels.map(c => `<tr><td>${esc(c.channel)}</td><td>${c.sites}</td><td class="ok">${c.ok_sites}</td><td class="${c.missing_sites ? 'warn' : ''}">${c.missing_sites}</td><td>${c.required} / ${c.photos}</td></tr>`).join('')}</table>`;
     }
+    if ((r.plans || []).length) h += plansHtml(r.plans);
+    if ((r.plans || []).length && miss.length) h += '<div class="tiny muted" style="margin-top:4px">Bên dưới: cộng ảnh của mọi chiến dịch rồi so với tổng số màn — chỉ để tham khảo, đánh giá chính theo bảng chiến dịch ở trên.</div>';
     if (miss.length) {
       const zero = miss.filter(x => !x.photos), some = miss.filter(x => x.photos);
       if (some.length) h += `<h3 style="margin:6px 0 0;font-size:13px">Có ảnh nhưng chưa đủ số tấm (${some.length} điểm)</h3>
@@ -57,6 +59,23 @@
     if ((r.extra_photo_codes || []).length) h += `<h3 style="margin:6px 0 0;font-size:13px">Có ảnh nhưng không nằm trong list (${r.extra_photo_codes_count})</h3><div class="small">${r.extra_photo_codes.map(x => `${esc(x.code)} (${x.photos} ảnh${x.in_file_tong ? '' : ', không có trong FILE TỔNG'})`).join(', ')}</div>`;
     if (r.truncated) h += '<div class="tiny muted">Danh sách dài — chỉ hiện 300 dòng đầu mỗi mục; tải CSV để xem hết điểm thiếu.</div>';
     return h;
+  }
+
+  // Ảnh chia thư mục theo chiến dịch, tên có tỉ lệ chụp nghiệm thu («- 100%», «- 10%»): 100% mọi điểm phải có ảnh,
+  // 10% / 30% chỉ cần chụp mẫu đủ số điểm.
+  function plansHtml(plans) {
+    const ST = {ok: ['ok', 'Đủ'], missing: ['warn', 'Thiếu'], unknown_percent: ['muted', 'Tên không ghi %'], no_list_points: ['muted', 'Điểm ngoài list']};
+    const bad = plans.filter(p => p.status === 'missing').length;
+    const short = p => esc(p.plan.length > 60 ? p.plan.slice(0, 58) + '…' : p.plan);
+    return `<h3 style="margin:6px 0 0;font-size:13px">Theo chiến dịch (${plans.length} thư mục) — <span class="${bad ? 'warn' : 'ok'}">${bad ? bad + ' chiến dịch thiếu' : 'đủ hết'}</span></h3>
+      <div class="tiny muted">Đọc tỉ lệ trong tên thư mục: 100% → mọi điểm trong list (cùng kênh, cùng chuỗi) phải có ảnh; 10%, 30%… → chỉ cần chụp mẫu khoảng đó số điểm.</div>
+      <div style="max-height:300px;overflow:auto"><table class="tbl small" style="width:100%;border-collapse:collapse"><tr style="text-align:left"><th>Chiến dịch</th><th>Tỉ lệ</th><th>Màn</th><th>Điểm có ảnh / cần</th><th></th></tr>
+      ${plans.map(p => { const [cls, lab] = ST[p.status] || ['', p.status];
+        const extra = (p.missing_codes || []).length ? `<div class="tiny warn">Chưa có ảnh: ${p.missing_codes.map(esc).join(', ')}</div>` : '';
+        const few = (p.fewer_photos_than_screens || []).length ? `<div class="tiny muted">Ít ảnh hơn số màn (xem 1 ảnh có chụp nhiều màn không): ${p.fewer_photos_than_screens.map(x => `${esc(x.code)} ${x.photos}/${x.screens}`).join(', ')}</div>` : '';
+        const got = p.percent >= 100 ? p.list_points_with_photos : p.points_with_photos;
+        return `<tr><td title="${esc(p.folder)}">${short(p)}${extra}${few}</td><td>${p.percent == null ? '?' : p.percent + '%'}</td><td>${esc(p.screen_type || '')}</td><td>${p.need_points ? `${got} / ${p.need_points}` : p.points_with_photos}</td><td class="${cls}">${lab}</td></tr>`; }).join('')}
+      </table></div>`;
   }
 
   function csv(r) {
