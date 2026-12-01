@@ -146,6 +146,25 @@ def fetch(entry, limit=64 * 1024 * 1024):
     return _get(entry['url'], entry.get('headers'), opener=entry.get('opener'), timeout=180, limit=limit)
 
 
+def fetch_head(entry, n=196608):
+    """Chỉ đọc n byte đầu (đủ phần EXIF của ảnh JPEG) — để đếm ảnh có GPS / ngày chụp mà không tải cả ảnh."""
+    if entry.get('path'):
+        with open(entry['path'], 'rb') as f:
+            return f.read(n)
+    url = entry['url']
+    if not host_ok(url):
+        raise LinkError('Chỉ hỗ trợ link Google Drive, OneDrive, SharePoint.')
+    h = {'User-Agent': UA, 'Range': f'bytes=0-{n - 1}'}
+    h.update(entry.get('headers') or {})
+    try:
+        with (entry.get('opener') or _OPENER).open(urllib.request.Request(url, headers=h), timeout=30) as r:
+            return r.read(n)                 # máy chủ bỏ qua Range thì vẫn chỉ đọc n byte rồi đóng
+    except urllib.error.HTTPError as e:
+        raise LinkError(f'HTTP {e.code}') from None
+    except urllib.error.URLError as e:
+        raise LinkError(f'Không kết nối được: {e.reason}') from None
+
+
 # ─────────────────────────── file nén ───────────────────────────
 _locks = {}
 _locks_guard = threading.Lock()

@@ -194,6 +194,30 @@ class DesignServerTest(T.RemoteMcpTest):
         err, d = self.tool(at, 'autopptx_design', {'action': 'reset'})
         self.assertFalse([e for e in d['elements'] if e['kind'] == 'extra'])
 
+    def test_exif_summary_for_confirmation(self):
+        """check_link báo số ảnh có GPS / ngày chụp; get_default nói rõ ngày giờ / địa chỉ đang bật hay tắt."""
+        from PIL.TiffImagePlugin import IFDRational as R
+        im = Image.new('RGB', (64, 48), (9, 9, 9))
+        ex = Image.Exif()
+        ex[0x0132] = '2026:11:28 09:15:00'
+        ex[0x8825] = {1: 'N', 2: (R(10), R(46), R(3684, 100)), 3: 'E', 4: (R(106), R(42), R(324, 100))}
+        b = io.BytesIO()
+        im.save(b, 'JPEG', exif=ex.tobytes())
+        self.assertEqual(self.S.exif_brief(b.getvalue()[:4000]), (True, True))
+        b2 = io.BytesIO()
+        im.save(b2, 'JPEG')
+        self.assertEqual(self.S.exif_brief(b2.getvalue()), (False, False))
+        _, tok = self.full_connect()
+        at = tok['access_token']
+        err, r = self.tool(at, 'autopptx_check_link', {'link': 'https://drive.google.com/drive/folders/exif'})
+        self.assertFalse(err, r)
+        self.assertEqual((r['exif']['state'], r['exif']['checked'], r['exif']['with_gps']), ('ready', 4, 0), r['exif'])
+        self.assertIn('không in được địa chỉ', r['exif']['note'])
+        err, d = self.tool(at, 'autopptx_get_default')
+        self.assertIn('date_time', d['stamps'])
+        st, init = self.req('POST', '/mcp', at, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})
+        self.assertIn('XÁC NHẬN MỘT LẦN', init['result']['instructions'])
+
     def test_import_endpoint(self):
         from pptx import Presentation
         from pptx.util import Inches

@@ -716,7 +716,9 @@ def link_list_async(link, wait=0.0):
                 LF = _linkfetch()
                 try:
                     prov, entries = LF.list_photos(link, link_workdir(link))
-                    st.update(state='ready', prov=prov, entries=entries, ts=time.time())
+                    st.update(state='ready', prov=prov, entries=entries, ts=time.time(),
+                              exif={'state': 'checking'}, exif_done=threading.Event())
+                    threading.Thread(target=exif_sample, args=(st,), daemon=True, name='exif').start()
                 except LF.LinkError as e:
                     st.update(state='error', error=str(e))
                 except Exception as e:
@@ -729,6 +731,84 @@ def link_list_async(link, wait=0.0):
     if wait > 0:
         st['done'].wait(wait)
     return st
+
+
+EXIF_SAMPLE = 40               # số ảnh đọc thử EXIF mỗi link (rải đều)
+
+
+def exif_brief(head):
+    """(có GPS, có ngày chụp) từ phần đầu file JPEG — tự tìm khối APP1 'Exif', không cần cả ảnh."""
+    i, n = 2, len(head)
+    if head[:2] != b'\xff\xd8':
+        return False, False
+    while i + 4 <= n:
+        if head[i] != 0xFF:
+            break
+        mk, ln = head[i + 1], int.from_bytes(head[i + 2:i + 4], 'big')
+        if mk == 0xDA:
+            break
+        if mk == 0xE1 and head[i + 4:i + 10] == b'Exif\x00\x00':
+            try:
+                ex = Image.Exif()
+                ex.load(head[i + 4:i + 2 + ln])
+                g = ex.get_ifd(0x8825)
+                gps = bool(g.get(2) and g.get(4)) and any(float(v) for v in tuple(g.get(2)) + tuple(g.get(4)))
+                date = bool(ex.get_ifd(0x8769).get(36867) or ex.get(306))
+                return gps, date
+            except Exception:
+                return False, False
+        i += 2 + ln
+    return False, False
+
+
+def exif_sample(st):
+    """Đọc EXIF của tối đa EXIF_SAMPLE ảnh JPEG (rải đều) → số ảnh có GPS / ngày chụp, cho AI cảnh báo."""
+    try:
+        LF = _linkfetch()
+        head = getattr(LF, 'fetch_head', None) or (lambda e, n=196608: LF.fetch(e)[:n])
+        jpgs = [e for e in st.get('entries') or [] if str(e.get('rel', '')).lower().endswith(('.jpg', '.jpeg'))]
+        step = max(1, len(jpgs) / EXIF_SAMPLE) if jpgs else 1
+        pick = [jpgs[int(k * step)] for k in range(min(EXIF_SAMPLE, len(jpgs)))]
+        res = {}
+
+        def one(e):
+            try:
+                res[e['rel']] = exif_brief(head(e)) if Image is not None else (False, False)
+            except Exception:
+                res[e['rel']] = None
+
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(6) as ex:
+            list(ex.map(one, pick))
+        ok = {k: v for k, v in res.items() if v is not None}
+        st['exif'] = {'state': 'ready', 'checked': len(ok), 'jpg_total': len(jpgs),
+                      'other_total': len(st.get('entries') or []) - len(jpgs),
+                      'with_gps': sum(1 for v in ok.values() if v[0]),
+                      'with_date': sum(1 for v in ok.values() if v[1]),
+                      'no_gps_examples': [k for k, v in ok.items() if not v[0]][:5]}
+    except Exception as e:
+        st['exif'] = {'state': 'error', 'msg': type(e).__name__}
+    finally:
+        if st.get('exif_done'):
+            st['exif_done'].set()
+
+
+def exif_summary(ex):
+    """Tóm tắt GPS / ngày chụp cho AI đọc lại người dùng."""
+    ex = ex or {}
+    if ex.get('state') != 'ready':
+        return {'state': ex.get('state') or 'unknown',
+                'note': 'Đang đọc EXIF ảnh — gọi lại autopptx_check_link sau vài giây nếu cần số ảnh có GPS.'}
+    n, g, d = ex.get('checked') or 0, ex.get('with_gps') or 0, ex.get('with_date') or 0
+    out = {'state': 'ready', 'checked': n, 'with_gps': g, 'with_date': d, 'jpg_total': ex.get('jpg_total'),
+           'non_jpg': ex.get('other_total'), 'no_gps_examples': ex.get('no_gps_examples')}
+    if not n:
+        out['note'] = 'Không có ảnh JPEG để đọc EXIF (PNG/WEBP thường không có GPS, ngày chụp).'
+    else:
+        out['note'] = (f'Đọc thử {n} ảnh: {g} ảnh có GPS ({round(100 * g / n)}%), {d} ảnh có ngày chụp. '
+                       + ('Ảnh không có GPS sẽ không in được địa chỉ (thường do gửi qua Zalo/Messenger hoặc tắt '
+                          'định vị) — báo người dùng.' if g < n else 'Đủ GPS để in địa chỉ.'))
+    return out
 
 
 def warm_sources():
@@ -1204,7 +1284,13 @@ REMOTE_MCP_INSTRUCTIONS = (
     'autopptx_request_feature. Mỗi người dùng có mặc định riêng (mẫu, nền, tuỳ chọn, ghi chú): đọc bằng '
     'autopptx_get_default khi bắt đầu; người dùng nói «từ nay / mặc định…» thì autopptx_save_default. '
     'Muốn thêm chữ / logo / khung / đổi vị trí, màu trên slide (như Canva) thì dùng autopptx_design. '
-    'Không tự xuất khi người dùng chưa đồng ý.')
+    'XÁC NHẬN MỘT LẦN: trước lần xuất ĐẦU TIÊN trong cuộc trò chuyện, gọi autopptx_get_default + '
+    'autopptx_check_link rồi tóm tắt trong MỘT tin nhắn ngắn: số ảnh / số mã, mẫu, ảnh nền, đóng ngày giờ '
+    '(bật/tắt), in địa chỉ GPS (bật/tắt + số ảnh không có GPS theo exif), mã lạ / thiếu avatar — rồi hỏi '
+    '«Xuất luôn hay đổi gì?». Người dùng đã nói rõ tuỳ chọn hoặc đã xác nhận thì KHÔNG hỏi lại; các lần xuất '
+    'sau trong cùng cuộc trò chuyện (vd nhiều kênh, nhiều tuần) dùng lại lựa chọn đó, không hỏi nữa. '
+    'Người dùng muốn đổi hẳn thì autopptx_save_default. Ngày giờ / địa chỉ luôn lấy từ EXIF thật của ảnh — '
+    'không bịa. Không tự xuất khi người dùng chưa đồng ý.')
 
 _O = lambda required=(), **props: dict({'type': 'object', 'properties': props},
                                        **({'required': list(required)} if required else {}))
@@ -1223,7 +1309,7 @@ REMOTE_TOOLS = [
      _O(), 'mt_filters'),
     ('autopptx_check_link',
      'Kiểm tra link thư mục ảnh TRƯỚC khi xuất: số ảnh, số slide, mã không có trong FILE TỔNG, mã ghép gần đúng, '
-     'mã thiếu avatar. Không xuất gì.',
+     'mã thiếu avatar, exif (bao nhiêu ảnh có GPS để in địa chỉ / có ngày chụp). Không xuất gì.',
      _O(['link'], link=_LINK, preset_id=_T('Mẫu slide (tuỳ chọn)')), 'mt_check_link'),
     ('autopptx_check_file_names',
      'Kiểm tra danh sách TÊN file ảnh (không cần ảnh): mã không có trong FILE TỔNG, mã thiếu avatar, số slide.',
@@ -1242,8 +1328,8 @@ REMOTE_TOOLS = [
         district=_T('Chỉ xuất quận/huyện này (tuỳ chọn)'),
         per_slide=_I('Số ảnh mỗi slide 1–9 (tuỳ chọn, mặc định theo mẫu)'),
         slides_per_file=_I('Tách file mỗi N slide, vd 200 (0 = một file)'),
-        stamp_datetime=_B('Đóng dấu ngày giờ chụp lên ảnh'),
-        stamp_location=_B('In địa điểm theo GPS của ảnh'),
+        stamp_datetime=_B('Đóng dấu ngày giờ chụp (EXIF) lên ảnh. Bỏ trống = theo mặc định (autopptx_get_default.stamps)'),
+        stamp_location=_B('In địa chỉ theo GPS (EXIF) của ảnh. Bỏ trống = theo mặc định'),
         minimap=_B('Mini-map góc ảnh'),
         text_color=_T('Màu chữ chung #RRGGBB (tuỳ chọn)'),
         title_color=_T('Màu tiêu đề #RRGGBB (tuỳ chọn)'),
@@ -2867,7 +2953,8 @@ class Handler(BaseHTTPRequestHandler):
         entries = st['entries']
         return self.send_json({'ok': True, 'state': 'ready', 'provider': st['prov'], 'count': len(entries),
                                'files': [e['rel'] for e in entries],
-                               'size': sum(e.get('size') or 0 for e in entries)})
+                               'size': sum(e.get('size') or 0 for e in entries),
+                               'exif': st.get('exif')})
 
     def api_link_photos(self, con, u):
         """Ảnh thu nhỏ theo mã + số màn theo FILE TỔNG — để AI (nhìn được ảnh) đếm tivi, xác nhận ảnh đủ."""
@@ -3375,6 +3462,13 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         out = {'provider': lst.get('provider'), 'photos': lst.get('count'),
                'size_mb': round((lst.get('size') or 0) / 1048576, 1)}
         out.update(self._check(lst.get('files') or [], a.get('preset_id')))
+        ex = lst.get('exif') or {}
+        if ex.get('state') == 'checking':
+            st = _link_lists.get(_linkfetch().normalize(a.get('link')))
+            if st and st.get('exif_done'):
+                st['exif_done'].wait(4)
+                ex = st.get('exif') or ex
+        out['exif'] = exif_summary(ex)
         return out
 
     def mt_check_names(self, a):
@@ -3473,12 +3567,24 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                        'vd {"layout.title.color": "#C00000", "fx.position": "top_left"}.'}
 
     def mt_get_default(self, a):
-        d = self.loop('GET', '/me/agent-default')
+        d = self.loop('GET', '/me/agent-default?full=1')
         if not d.get('default'):
-            return {'default': None, 'msg': 'Chưa có mặc định: dùng mẫu «Báo cáo», nền trắng.'}
+            return {'default': None, 'msg': 'Chưa có mặc định: dùng mẫu «Báo cáo», nền trắng.',
+                    'stamps': self._stamps(d.get('preset') or {}, {})}
         return {'default': d['default'], 'scope': d.get('scope'), 'updated_at': d.get('updated_at'),
+                'stamps': self._stamps(d.get('preset') or {}, d['default'].get('settings') or {}),
                 'note': 'scope=company: đang dùng mặc định chung của công ty (autopptx_save_default sẽ tạo bản '
                         'riêng cho người này, kế thừa bản chung).' if d.get('scope') == 'company' else ''}
+
+    @staticmethod
+    def _stamps(preset, settings):
+        """Ngày giờ / địa chỉ GPS đang bật hay tắt trong mặc định (để AI nói rõ khi xác nhận)."""
+        fx = {**((preset.get('opts') or {}).get('fx') or {})}
+        for k, v in (settings or {}).items():
+            if k.startswith('fx.'):
+                fx[k[3:]] = v
+        return {'date_time': bool(fx.get('use_timestamp', True)), 'location_gps': bool(fx.get('stamp_location')),
+                'date_from_exif': bool(fx.get('use_exif', True)), 'position': fx.get('position', 'bottom_right')}
 
     def mt_save_default(self, a):
         if a.get('reset'):
