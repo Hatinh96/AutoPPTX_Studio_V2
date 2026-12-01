@@ -54,6 +54,7 @@ hiddenimports = [
     'autopptx2.cloud',
     'autopptx2.constants',
     'autopptx2.datasource',
+    'autopptx2.design',
     'autopptx2.editor',
     'autopptx2.effects',
     'autopptx2.exporter',

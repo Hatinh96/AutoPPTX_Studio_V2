@@ -12,4 +12,4 @@ Kiến trúc:
     app         — cửa sổ chính, sidebar, timeline, xuất file
 """
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
