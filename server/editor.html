@@ -326,7 +326,7 @@ function saveDraft(){ try { localStorage.setItem(draftKey(), JSON.stringify({pre
 function loadDraft(){ try { return JSON.parse(localStorage.getItem(draftKey()) || 'null'); } catch(e){ return null; } }
 
 // ═══════════════════════ đăng nhập ═══════════════════════
-const LOGIN_V = '20261105b';
+const LOGIN_V = '20261201a';
 let loginReady = null, RL = null;
 function loadLogin(){
   if (loginReady) return loginReady;
