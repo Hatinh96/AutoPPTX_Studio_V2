@@ -298,7 +298,7 @@ def apply_row_overrides(by_code, overrides):
 
 
 def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
-            order_list_path=None, bg_image=None, row_overrides=None):
+            order_list_path=None, bg_image=None, row_overrides=None, order_entries=None, list_name=''):
     """Đọc FILE TỔNG + ảnh → ExportJob giống hệt app desktop."""
     layout, opts = resolve_preset(preset)
 
@@ -306,8 +306,16 @@ def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
     if not excel.load(excel_path) and not excel.rows:
         raise ValueError(getattr(excel, 'error', '') or 'Không đọc được FILE TỔNG.')
     order_list = ExcelSource()
+    entries = [e for e in (order_entries or []) if isinstance(e, dict) and e.get('code')]
     if order_list_path and os.path.isfile(order_list_path):
-        order_list.load(order_list_path)
+        if not entries:
+            try:                     # list bán hàng gửi khách: thứ tự + số No. + nhóm đúng như file
+                from .datasource import read_order_list
+                entries = read_order_list(order_list_path)
+            except Exception:
+                entries = []
+        if not entries:
+            order_list.load(order_list_path)
 
     by_code = excel.by_code(None, include_off=True)
     if row_overrides:
@@ -334,9 +342,34 @@ def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
         channel=ch, all_cities=ALL_CITIES, all_districts=ALL_DISTRICTS,
         all_channels=ALL_CHANNELS)
     sort_rows = list(order_list.rows or []) or list(excel.rows or [])
-    groups = OrderedDict((code, list(files)) for code, files in order_groups(
-        filtered, by_code, merged, excel.rows, opts.get('sort_mode', 'city'),
-        order_rows=sort_rows).items())
+    list_no = {}
+    if entries:
+        # có list bán hàng → slide ĐÚNG thứ tự list (bất kể ô «Xếp slide»), điểm ngoài list xếp cuối
+        pos = {}
+        for i, e in enumerate(entries):
+            pos.setdefault(str(e['code']).strip().upper(), (i, e))
+        inl, outl = [], OrderedDict()
+        for code, files in filtered.items():
+            row, mc, kind = match_row(code, by_code, merged)
+            hit = None
+            for c in (str(code).upper(), str(mc or '').upper(), str((row or {}).get('Code_RP') or '').upper()):
+                if c and c in pos:
+                    hit = pos[c]
+                    break
+            if hit:
+                inl.append((hit, code, files))
+            else:
+                outl[code] = files
+        inl.sort(key=lambda x: x[0][0])
+        groups = OrderedDict((code, list(files)) for _h, code, files in inl)
+        list_no = {code: {'no': h[1].get('no'), 'group': h[1].get('group') or ''} for h, code, _f in inl}
+        for code, files in order_groups(outl, by_code, merged, excel.rows, opts.get('sort_mode', 'city'),
+                                        order_rows=sort_rows).items():
+            groups[code] = list(files)
+    else:
+        groups = OrderedDict((code, list(files)) for code, files in order_groups(
+            filtered, by_code, merged, excel.rows, opts.get('sort_mode', 'city'),
+            order_rows=sort_rows).items())
     if not groups:
         raise ValueError('Không còn nhóm ảnh nào sau khi lọc kênh / tỉnh / quận.')
 
@@ -375,6 +408,8 @@ def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
         pad_blank_slides=bool(opts.get('pad_blank_slides', False)),
         sort_mode=opts.get('sort_mode', 'city'),
         sort_rows=sort_rows,
+        list_no=list_no,
+        list_name=list_name or (os.path.basename(order_list_path) if order_list_path and list_no else ''),
         city_filter=opts.get('city_filter', ALL_CITIES),
         district_filter=opts.get('district_filter', ALL_DISTRICTS),
         split_export_by=opts.get('split_export_by', 'none'),

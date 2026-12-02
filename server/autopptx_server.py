@@ -1625,6 +1625,45 @@ def channel_mixups(rels, master, merged, max_depth=3):
     return sorted(out.values(), key=lambda x: (x['folder'], x['code']))
 
 
+def parse_list_order(v):
+    """List bán hàng AI gửi khi xuất → [{'code','no','group'}] đúng thứ tự.
+
+    Nhận: mảng JSON [{"no": 23, "code": "HLCALMETTE", "group": "COFFEE … HCM"}, …] (hoặc mảng mã), hoặc chữ mỗi
+    dòng «23 HLCALMETTE» / «HLCALMETTE». Số No. giữ nguyên như list (mỗi nhóm có thể đánh lại từ 1)."""
+    if v in (None, '', []):
+        return []
+    if isinstance(v, str):
+        t = v.strip()
+        if t.startswith('['):
+            try:
+                v = json.loads(t)
+            except ValueError:
+                raise ApiError(400, 'list_order phải là JSON [{"no": 1, "code": "MÃ", "group": "nhóm"}] hoặc mỗi dòng «số MÃ».')
+        else:
+            items = []
+            for line in t.splitlines():
+                m = re.match(r'^\s*(\d+)?[\s.)\-:]*([A-Za-z0-9][A-Za-z0-9_\-]*)\s*$', line)
+                if m:
+                    items.append({'no': int(m.group(1)) if m.group(1) else None, 'code': m.group(2)})
+            v = items
+    out, seen = [], set()
+    for x in (v if isinstance(v, list) else [])[:20000]:
+        if isinstance(x, str):
+            x = {'code': x}
+        if not isinstance(x, dict):
+            continue
+        code = re.sub(r'\s+', '', str(x.get('code') or x.get('Code_RP') or x.get('ma') or '')).upper()
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        no = x.get('no', x.get('No', x.get('stt')))
+        if isinstance(no, str) and no.strip().isdigit():
+            no = int(no.strip())
+        out.append({'code': code, 'no': no if isinstance(no, (int, float)) else None,
+                    'group': str(x.get('group') or x.get('nhom') or '')[:120]})
+    return out
+
+
 def dup_summary(items, multi=False):
     """Tóm tắt ảnh trùng cho AI. Nhiều link: so trong từng link (chưa so chéo giữa các link)."""
     if any((x or {}).get('state') in (None, 'checking') for x in items):
@@ -2257,6 +2296,8 @@ REMOTE_MCP_INSTRUCTIONS = (
     '100% thì mọi điểm phải có ảnh, 10% / 30% chỉ chụp mẫu nên không báo từng điểm thiếu (xem plans trong kết quả); '
     'tivi (DP / LCD) mỗi màn 1 ảnh, màn GP (khung poster) chỉ cần 1 ảnh đại diện / điểm trừ khi ghi «100% GP» hoặc '
     'người dùng yêu cầu (gp_full=true). '
+    'Người dùng GỬI LIST BÁN HÀNG (Excel) rồi bảo xuất: truyền list_order (thứ tự + số No. + nhóm đúng như file) '
+    'hoặc list_link — slide ra ĐÚNG thứ tự list, tiêu đề slide và trang «List cửa hàng» đánh số như list. '
     'Người dùng muốn NHÌN SLIDE LÀ THẤY CHỖ THIẾU: xuất với mark_missing=true (+ codes = list): mỗi chiến dịch 1 file, '
     'chiến dịch 100% có ô «THIẾU ẢNH»; xong báo missing_slides (file, slide số mấy, điểm, thiếu mấy màn). '
     'Nhiều link (vd mỗi khu vực một link): truyền links=[…] để gộp. Link có nhiều plan / thư mục con: '
@@ -2350,6 +2391,13 @@ REMOTE_TOOLS = [
         codes={'type': 'array', 'items': {'type': 'string'},
                'description': 'CHỈ xuất ảnh của các mã này (vd các điểm trong list bán hàng sau autopptx_compare_list); '
                               'bỏ trống = mọi ảnh trong link'},
+        list_order=_T('LIST BÁN HÀNG người dùng gửi (Excel đính kèm): slide xuất ĐÚNG thứ tự list và ĐÁNH SỐ như list. '
+                      'JSON [{"no": 23, "code": "HLCALMETTE", "group": "COFFEE SHOP AND MILK TEA IN HO CHI MINH"}, …] '
+                      'theo đúng thứ tự dòng trong file; no = số ở cột No./STT (list thường đánh lại từ 1 mỗi nhóm / '
+                      'thành phố — giữ nguyên), group = dòng tiêu đề nhóm phía trên. Điểm nhiều dòng (mỗi khu một '
+                      'dòng) chỉ ghi 1 lần.'),
+        list_link=_T('Hoặc link file Excel list bán hàng trên Drive / OneDrive / Google Sheets — máy chủ tự đọc thứ '
+                     'tự + số No. + nhóm (thay cho list_order).'),
         slides_per_file=_I('Tách file mỗi N slide, vd 200 (0 = một file)'),
         stamp_datetime=_B('Đóng dấu ngày giờ chụp (EXIF) lên ảnh. Bỏ trống = theo mặc định (autopptx_get_default.stamps)'),
         stamp_location=_B('In địa chỉ theo GPS (EXIF) của ảnh. Bỏ trống = theo mặc định'),
@@ -3625,6 +3673,30 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, 'Ảnh nền không còn trên máy chủ.')
         title = str(d.get('title') or '').strip()[:120] or 'Report'
         safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', '_', title).strip(' ._') or 'Report'
+        # list bán hàng gửi khách: slide xuất ĐÚNG thứ tự list, đánh số «No.» như list
+        list_order, list_name = parse_list_order(d.get('list_order')), str(d.get('list_name') or '')[:120]
+        if d.get('list_link') and not list_order:
+            LF = _linkfetch()
+            try:
+                list_name, ldata = LF.fetch_document(d['list_link'])
+            except LF.LinkError as e:
+                raise ApiError(400, f'List bán hàng: {e}')
+            import tempfile
+            from autopptx2.datasource import read_order_list
+            fd, tmp = tempfile.mkstemp(suffix='.xlsx')
+            try:
+                with os.fdopen(fd, 'wb') as f:
+                    f.write(ldata)
+                list_order = read_order_list(tmp)
+            except Exception:
+                raise ApiError(400, 'Không đọc được file list bán hàng (cần Excel có cột Report Code / Code_RP).')
+            finally:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        if not list_order and d.get('codes_order'):
+            list_order = parse_list_order(d['codes_order'])
         jid = secrets.token_hex(8)
         jd = job_dir(jid)
         os.makedirs(os.path.join(jd, 'photos'), exist_ok=True)
@@ -3638,6 +3710,7 @@ class Handler(BaseHTTPRequestHandler):
                 'split_by_folder': bool(d.get('split_by_folder')),
                 'mark_missing': bool(d.get('mark_missing') or preset['opts'].get('mark_missing')),
                 'gp_full': bool(d.get('gp_full') or preset['opts'].get('gp_full')),
+                'list_order': list_order, 'list_name': list_name,
                 'row_overrides': row_overrides}
         with open(os.path.join(jd, 'job.json'), 'w', encoding='utf-8') as f:
             json.dump(spec, f, ensure_ascii=False)
@@ -4983,6 +5056,12 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                 'mark_missing': bool(a.get('mark_missing')),
                 'gp_full': bool(a.get('gp_full')),
                 'output': 'images' if str(a.get('output') or '').lower() in ('images', 'image', 'anh', 'ảnh') else 'pptx'}
+        if a.get('list_order'):
+            body['list_order'] = a['list_order']
+        if a.get('list_link'):
+            body['list_link'] = a['list_link']
+        if a.get('codes') and not a.get('list_order') and not a.get('list_link'):
+            body['codes_order'] = a['codes']        # chỉ có mã: vẫn xếp slide theo thứ tự mã người dùng gửi
         for k in ('preset_id', 'background'):
             if a.get(k):
                 body[k] = a[k]

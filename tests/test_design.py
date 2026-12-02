@@ -884,6 +884,64 @@ class DesignServerTest(T.RemoteMcpTest):
         self.assertEqual(st, 200, r)
         self.assertNotIn('wrong_channel', r)          # LNK01 là Building, nằm đúng thư mục Building
 
+    def test_export_in_sales_list_order(self):
+        """List bán hàng gửi khách: đọc đúng thứ tự + số No. (đánh lại mỗi nhóm) + nhóm, bỏ «BD Code», dòng Total,
+        khu của trường; xuất slide ĐÚNG thứ tự list, tiêu đề + trang List cửa hàng + Excel đánh số như list."""
+        from openpyxl import Workbook, load_workbook
+        from pptx import Presentation
+        from autopptx2.datasource import read_order_list
+        wb = Workbook()
+        ws = wb.active
+        ws.title = 'F&B List'
+        ws.append([' DANH SÁCH F&B'])
+        ws.append(['No.', 'BD Code', 'Chanel', 'Report Code', 'Name'])
+        ws.append(['COFFEE IN HO CHI MINH'])
+        ws.append([1, 'NGANBD', 'CF', 'LNK02', 'Điểm 2'])
+        ws.append([2, 'NGANBD', 'CF', 'ZZ9', 'Điểm 9'])
+        ws.append(['COFFEE IN HA NOI'])
+        ws.append([1, 'HABD', 'CF', 'LNK01', 'Điểm 1'])
+        ws.append([None, None, None, None, None, 'Khu B'])
+        ws.append([3, None, None, None, 'Total Hanoi'])
+        ws2 = wb.create_sheet('Uni chọn')
+        ws2.append(['No', 'BD Code', 'Type', 'Code Report'])
+        ws2.append([5, 'X', 'DP', 'LNK01'])               # mã đã có ở sheet trước → bỏ
+        path = os.path.join(self.tmp.name, 'list_vcb.xlsx')
+        wb.save(path)
+        L = read_order_list(path)
+        self.assertEqual([(e['code'], e['no'], e['group']) for e in L],
+                         [('LNK02', 1, 'COFFEE IN HO CHI MINH'), ('ZZ9', 2, 'COFFEE IN HO CHI MINH'),
+                          ('LNK01', 1, 'COFFEE IN HA NOI')])
+        self.assertEqual(self.S.parse_list_order('7 LNK02\n3. lnk01'),
+                         [{'code': 'LNK02', 'no': 7, 'group': ''}, {'code': 'LNK01', 'no': 3, 'group': ''}])
+        # AI xuất với list_order: LNK02 (No. 7) trước LNK01 (No. 3), mã ngoài list (KHONGCO) ở cuối
+        _, tok = self.full_connect()
+        at = tok['access_token']
+        err, out = self.tool(at, 'autopptx_export_from_link', {
+            'link': 'https://drive.google.com/drive/folders/abc', 'title': 'Theo list',
+            'list_order': json.dumps([{'no': 7, 'code': 'LNK02', 'group': 'COFFEE IN HO CHI MINH'},
+                                      {'no': 3, 'code': 'LNK01', 'group': 'COFFEE IN HA NOI'}])})
+        self.assertFalse(err, out)
+        t0 = time.time()
+        while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+            err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+        self.assertEqual(out['state'], 'done', out)
+        d = os.path.join(self.S.job_dir(out['job_id']), 'out')
+        prs = Presentation(os.path.join(d, 'Theo list.pptx'))
+        texts = [' | '.join(sh.text_frame.text for sh in sl.shapes if sh.has_text_frame) for sl in prs.slides]
+        titles = [t for t in texts if 'Report' in t and 'LIST CỬA HÀNG' not in t]
+        self.assertTrue(titles[0].upper().startswith('7. ĐIỂM LNK02'), titles)
+        self.assertTrue(titles[1].upper().startswith('3. ĐIỂM LNK01'), titles)
+        self.assertTrue(texts[-1].upper().startswith('KHONGCO'), texts[-1])      # ngoài list: cuối, không số
+        sl = next(s for s, t in zip(prs.slides, texts) if 'LIST CỬA HÀNG' in t)
+        idx = ' | '.join([sh.text_frame.text for sh in sl.shapes if sh.has_text_frame] +
+                         [c.text for sh in sl.shapes if sh.has_table for r in sh.table.rows for c in r.cells])
+        self.assertIn('THEO LIST GỬI KHÁCH', idx)
+        self.assertIn('No.', idx)
+        self.assertLess(idx.index('COFFEE IN HO CHI MINH'), idx.index('COFFEE IN HA NOI'))
+        xs = load_workbook(os.path.join(d, 'Theo list_list_cuahang.xlsx')).active
+        self.assertEqual([c.value for c in xs[1]][:1] + [c.value for c in xs[1]][-1:], ['No. (list)', 'Nhóm (list)'])
+        self.assertEqual([xs.cell(r, 1).value for r in (2, 3)], [7, 3])
+
     def test_view_photos_all_and_offset(self):
         """AI xem tới 24 ảnh mỗi mã; còn ảnh thì có next (offset) để xem tiếp — không kết luận khi chưa xem hết."""
         _, tok = self.full_connect()

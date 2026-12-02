@@ -138,6 +138,7 @@
         if (!f) { toast('Chọn file list Excel trước.'); return false; }
         if (f.size > LIST_MAX) { toast('File list quá lớn (tối đa 1,4 MB) — xoá bớt cột / sheet thừa hoặc dán mã.'); return false; }
         Object.assign(body, {list_b64: await fileB64(f), list_name: f.name});
+        S.orderList = f;            // xuất PPTX sau đó: xếp slide + đánh số theo list này
       } else {
         const codes = ov.querySelector('#mCodes').value.split(/[\s,;|]+/).filter(Boolean);
         if (!codes.length) { toast('Dán ít nhất 1 mã.'); return false; }

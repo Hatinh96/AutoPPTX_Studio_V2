@@ -1615,6 +1615,11 @@ $('#bExport').onclick = () => {
     </div></div>
     ${none.length ? `<div class="callout is-warn"><div><span class="cl-t">${none.length} mã ảnh không có trong FILE TỔNG</span>— slide vẫn xuất, bảng thông tin để trống.<br>${codes(none)}</div></div>` : '<div class="callout is-ok"><div>Mọi mã ảnh đều có trong FILE TỔNG.</div></div>'}
     ${miss.length ? `<div class="callout is-warn"><div><span class="cl-t">${miss.length} mã thiếu avatar</span><br>${codes(miss)}</div></div>` : ''}
+    <div class="card" style="gap:6px;padding:14px">
+      <span class="eyebrow">List bán hàng gửi khách (tuỳ chọn)</span>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input type="file" id="xList" accept=".xlsx,.xlsm" class="inp" style="flex:1;min-width:200px"><span class="tiny muted" id="xListName">${S.orderList ? 'Đang dùng: ' + esc(S.orderList.name) : ''}</span></div>
+      <span class="tiny muted">Có list: slide xuất <b>đúng thứ tự list</b>, tiêu đề và trang «List cửa hàng» <b>đánh số No. như list</b> (đọc cột Report Code / Code_RP và No., giữ nhóm từng thành phố).</span>
+    </div>
     <div class="card" style="gap:10px;padding:14px">
       <label class="c"><input type="checkbox" id="xTs" ${S.opts.fx.use_timestamp ? 'checked' : ''}> Đóng ngày giờ lên ảnh</label>
       <label class="c"><input type="checkbox" id="xLoc" ${S.opts.fx.stamp_location ? 'checked' : ''}> In địa điểm theo GPS của ảnh <span class="muted">(đường · phường · quận · tỉnh)</span></label>
@@ -1624,6 +1629,7 @@ $('#bExport').onclick = () => {
     {width: 620, onOpen: ov => {
       const fx = S.opts.fx;
       ov.querySelectorAll('[data-out]').forEach(b => b.onclick = () => ov.querySelectorAll('[data-out]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }));
+      ov.querySelector('#xList').onchange = e => { S.orderList = e.target.files[0] || null; ov.querySelector('#xListName').textContent = S.orderList ? 'Đang dùng: ' + S.orderList.name : ''; };
       ov.querySelector('#xTs').onchange = e => { fx.use_timestamp = e.target.checked; saveDraft(); renderSlide(); if (S.tab === 'dau') renderSide(); };
       ov.querySelector('#xLoc').onchange = e => { fx.stamp_location = e.target.checked; saveDraft(); if (S.tab === 'dau') renderSide(); };
       countGps(files).then(([n, jpg]) => {
@@ -1678,6 +1684,10 @@ function runExport(title, files, output = 'pptx'){
       await Promise.all([1, 2, 3, 4].map(worker));
       if (stop) throw new Error('Đã huỷ.');
       st[1].s = 'done'; st[1].d = `${list.length} ảnh · ${fmtB(total)} · ${Math.round((Date.now() - t0) / 1000)} giây`;
+      if (S.orderList){            // list bán hàng: xếp slide + đánh số như list
+        st[1].d += ' · gửi list bán hàng…'; paint();
+        await put(`api/jobs/${jid}/order-list`, S.orderList);
+      }
       await api(`/jobs/${jid}/start`, {method: 'POST'}); st[2].s = 'run'; st[2].d = 'Đang chờ máy chủ…'; st[2].p = 0; paint();
       while (true){
         const r = await pollJob(jid);
@@ -1686,7 +1696,8 @@ function runExport(title, files, output = 'pptx'){
         st[2].s = 'done'; st[2].d = r.msg; st[3].s = 'run';
         const rep = r.report || {};
         st[3].html = (r.files || []).map(f => `<a href="api/jobs/${jid}/files/${encodeURIComponent(f.name)}">${esc(f.name)}</a> <span class="muted">(${fmtB(f.size)})</span>`).join('<br>') +
-          ((rep.unmatched || []).length ? `<br><span class="warn">${rep.unmatched.length} mã không có trong FILE TỔNG</span>` : '') + ((rep.missing_avatars || []).length ? `<br><span class="warn">${rep.missing_avatars.length} mã thiếu avatar</span>` : '');
+          ((rep.unmatched || []).length ? `<br><span class="warn">${rep.unmatched.length} mã không có trong FILE TỔNG</span>` : '') + ((rep.missing_avatars || []).length ? `<br><span class="warn">${rep.missing_avatars.length} mã thiếu avatar</span>` : '') +
+          ((rep.missing_slides || []).length ? `<br><span class="warn">${rep.missing_slides.length} slide có ô «THIẾU ẢNH»:</span><br>${rep.missing_slides.slice(0, 30).map(m => `<span class="tiny">${esc(m.file)} · slide ${m.slide} · ${esc(m.code)} thiếu ${m.blanks} (${m.photos}/${m.screens})</span>`).join('<br>')}` : '');
         paint(); $('#xClose').disabled = false; $('#xCancel').classList.add('hidden'); exporting.show(); log(r.msg); break;
       }
     } catch(e){ const i = st.findIndex(x => x.s === 'run'); if (i >= 0){ st[i].d = ''; st[i].html = `<span class="err">${esc(e.message)}</span>`; } paint(); $('#xClose').disabled = false; $('#xCancel').classList.add('hidden'); ov.classList.remove('hidden'); }
@@ -1767,6 +1778,6 @@ async function downloadsDlg(){
 api('/me').then(d => enter(d.user)).catch(() => showLogin());
 </script>
 <script src="static/dupcheck.js?v=5"></script>
-<script src="static/misscheck.js?v=8"></script>
+<script src="static/misscheck.js?v=9"></script>
 </body>
 </html>

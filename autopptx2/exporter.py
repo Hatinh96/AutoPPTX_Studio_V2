@@ -62,6 +62,9 @@ class ExportJob:
     pad_blank_slides: bool = False                # slide trắng / ô trống theo số màn
     sort_mode: str = 'city'                       # city | list
     sort_rows: list = field(default_factory=list)  # list up riêng để xếp STT
+    # list bán hàng gửi khách: {mã ảnh: {'no': số No. trong list, 'group': nhóm}} — slide đánh số như list
+    list_no: dict = field(default_factory=dict)
+    list_name: str = ''
     city_filter: str = ''
     district_filter: str = ''
     split_export_by: str = 'none'                 # none | city | district
@@ -145,8 +148,8 @@ def store_index_xlsx_path(pptx_path):
     return root + '_list_cuahang.xlsx'
 
 
-def write_store_index_xlsx(path, rows):
-    """Excel list khách: STT = thứ tự ảnh / slide."""
+def write_store_index_xlsx(path, rows, by_list=False):
+    """Excel list khách: STT = thứ tự ảnh / slide; theo list bán hàng thì «No.» + nhóm như list."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -154,8 +157,8 @@ def write_store_index_xlsx(path, rows):
     wb = Workbook()
     ws = wb.active
     ws.title = 'List cửa hàng'
-    headers = ('STT', 'Mã ảnh', 'Mã Excel', 'Tên điểm', 'Quận', 'Tỉnh',
-               'Kênh', 'Số ảnh')
+    headers = ('No. (list)' if by_list else 'STT', 'Mã ảnh', 'Mã Excel', 'Tên điểm', 'Quận', 'Tỉnh',
+               'Kênh', 'Số ảnh') + (('Nhóm (list)',) if by_list else ())
     head_fill = PatternFill('solid', fgColor='1E3A8A')
     head_font = Font(bold=True, color='FFFFFF', name='Calibri', size=11)
     body = Font(name='Calibri', size=11)
@@ -175,17 +178,17 @@ def write_store_index_xlsx(path, rows):
             rec.get('stt'), rec.get('code'), rec.get('excel_code'),
             rec.get('name'), rec.get('district'), rec.get('city'),
             rec.get('channel'), rec.get('photos'),
-        ])
-    for r in ws.iter_rows(min_row=2, max_row=ws.max_row, max_col=8):
+        ] + ([rec.get('group') or ''] if by_list else []))
+    for r in ws.iter_rows(min_row=2, max_row=ws.max_row, max_col=len(headers)):
         for i, cell in enumerate(r, 1):
             cell.font = body
             cell.border = thin
             if i in (1, 8):
                 cell.alignment = Alignment(horizontal='center')
-    widths = (8, 22, 22, 42, 20, 18, 22, 10)
+    widths = (10 if by_list else 8, 22, 22, 42, 20, 18, 22, 10) + ((44,) if by_list else ())
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
-    ws.auto_filter.ref = f'A1:H{max(1, len(rows or []) + 1)}'
+    ws.auto_filter.ref = f'A1:{get_column_letter(len(headers))}{max(1, len(rows or []) + 1)}'
     ws.freeze_panes = 'A2'
     wb.save(path)
     return path
@@ -1069,14 +1072,26 @@ def _add_overview_slides(prs, layout_slide, job, temp_dir, groups=None):
 def _add_store_index_slides(prs, layout_slide, job, groups, temp_dir):
     """Trang đầu PPTX: list cửa hàng kiểu Overview, STT = thứ tự slide ảnh."""
     merged = build_merged_groups(job.excel_by_code)
-    rows = build_store_index(groups, job.excel_by_code, merged, job.qty_show)
-    n_pages = store_index_page_count(len(rows))
+    rows = build_store_index(groups, job.excel_by_code, merged, job.qty_show, job.list_no or None)
+    by_list = bool(job.list_no)
+    if by_list:     # chèn dòng tên nhóm (như list gửi khách) mỗi khi đổi nhóm
+        disp, last = [], None
+        for rec in rows:
+            if rec.get('group') != last:
+                last = rec.get('group')
+                if last:
+                    disp.append({'_group': last})
+            disp.append(rec)
+    else:
+        disp = rows
+    n_pages = store_index_page_count(len(disp))
     if n_pages <= 0:
         return 0
     added = 0
     sw, sh, sx, mx, tw = _ov_metrics(job)
     for page in range(n_pages):
-        part = rows[page * IDX_PER:(page + 1) * IDX_PER]
+        part = disp[page * IDX_PER:(page + 1) * IDX_PER]
+        items = [x for x in part if '_group' not in x]
         slide = prs.slides.add_slide(layout_slide)
         bg = _gradient_bg(int(sw * 100), int(sh * 100))
         bg_path = os.path.join(temp_dir, f"idx_bg_{id(groups)}_{page}.png")
@@ -1087,7 +1102,7 @@ def _add_store_index_slides(prs, layout_slide, job, groups, temp_dir):
         tb = slide.shapes.add_textbox(Inches(mx), Inches(0.22),
                                       Inches(tw), Inches(0.55))
         p = tb.text_frame.paragraphs[0]
-        title = "LIST CỬA HÀNG — THỨ TỰ SLIDE"
+        title = "LIST CỬA HÀNG — THEO LIST GỬI KHÁCH" if by_list else "LIST CỬA HÀNG — THỨ TỰ SLIDE"
         if n_pages > 1:
             title += f"   ({page + 1}/{n_pages})"
         p.text = title
@@ -1099,15 +1114,20 @@ def _add_store_index_slides(prs, layout_slide, job, groups, temp_dir):
         sub = slide.shapes.add_textbox(Inches(mx + 0.03), Inches(0.72),
                                        Inches(tw - 0.1), Inches(0.32))
         sp = sub.text_frame.paragraphs[0]
-        sp.text = (f"STT {part[0]['stt']}–{part[-1]['stt']} / {len(rows)} điểm  ·  "
-                   "Cùng thứ tự ảnh phía sau  ·  không xếp lại theo đủ/thiếu  ·  "
-                   + datetime.datetime.now().strftime("%d/%m/%Y %H:%M"))
+        if by_list:
+            sp.text = (f"{len(rows)} điểm  ·  thứ tự và số No. giữ đúng list"
+                       f"{(' «' + job.list_name + '»') if job.list_name else ''}  ·  "
+                       + datetime.datetime.now().strftime("%d/%m/%Y %H:%M"))
+        else:
+            sp.text = (f"STT {items[0]['stt']}–{items[-1]['stt']} / {len(rows)} điểm  ·  "
+                       "Cùng thứ tự ảnh phía sau  ·  không xếp lại theo đủ/thiếu  ·  "
+                       + datetime.datetime.now().strftime("%d/%m/%Y %H:%M"))
         sp.font.size = Pt(12)
         sp.font.color.rgb = RGBColor(230, 240, 255)
         sp.font.name = 'Arial'
 
         n_tbl = len(part) + 1
-        headers = ['STT', 'Mã', 'Tên điểm', 'Ảnh', 'Màn hình', 'Kết luận']
+        headers = ['No.' if by_list else 'STT', 'Mã', 'Tên điểm', 'Ảnh', 'Màn hình', 'Kết luận']
         widths = [w * sx for w in (0.7, 2.05, 4.55, 1.15, 1.45, 2.5)]
         y_table = 1.12
         tbl_h = max(0.7, 0.32 * n_tbl)
@@ -1123,6 +1143,12 @@ def _add_store_index_slides(prs, layout_slide, job, groups, temp_dir):
                           rgb=(255, 255, 255), fill=(14, 86, 200),
                           align='center' if i in (0, 3, 4, 5) else 'left')
         for r, rec in enumerate(part, 1):
+            if '_group' in rec:          # dòng tên nhóm, gộp cả hàng
+                cell = table.cell(r, 0)
+                cell.merge(table.cell(r, 5))
+                _ov_fill_cell(cell, rec['_group'], size=11, bold=True, rgb=(255, 255, 255),
+                              fill=(30, 58, 138), align='left')
+                continue
             bg_c, fg_c = _ov_status_style(rec.get('status'))
             name = rec['name']
             vals = [
@@ -1240,6 +1266,11 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
             rep.unmatched.append(code)
 
         name_val = str(clean(row.get('Name'))).strip() or code
+        ln = (job.list_no or {}).get(code)
+        if job.list_no:                  # đánh số như list gửi khách: «23. HIGHLANDS COFFEE …»
+            stt = ln.get('no') if ln and ln.get('no') not in (None, '') else ''
+            if stt != '':
+                name_val = f"{stt}. {name_val}"
         if job.pad_blank_slides and job.pad_required is not None:
             sq = required_photos(row, job.pad_required.get('types'), job.pad_required.get('gp_full'))
         else:
@@ -1358,9 +1389,9 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
         try:
             rows = build_store_index(
                 groups, job.excel_by_code,
-                build_merged_groups(job.excel_by_code), job.qty_show)
+                build_merged_groups(job.excel_by_code), job.qty_show, job.list_no or None)
             xlsx = store_index_xlsx_path(out_path)
-            write_store_index_xlsx(xlsx, rows)
+            write_store_index_xlsx(xlsx, rows, by_list=bool(job.list_no))
             if xlsx not in rep.files:
                 rep.files.append(xlsx)
             log(f'List cửa hàng (Excel): {xlsx}')
@@ -1380,9 +1411,10 @@ def export_pptx(job: ExportJob, progress_cb=None, log_cb=None, cancel=None):
     groups = filter_groups_by_geo(
         job.groups, job.excel_by_code, merged,
         city=job.city_filter, district=job.district_filter)
-    groups = order_groups(
-        groups, job.excel_by_code, merged, job.excel_rows, job.sort_mode,
-        order_rows=job.sort_rows or job.excel_rows)
+    if not job.list_no:      # có list bán hàng: giữ ĐÚNG thứ tự list đã xếp ở bước chuẩn bị
+        groups = order_groups(
+            groups, job.excel_by_code, merged, job.excel_rows, job.sort_mode,
+            order_rows=job.sort_rows or job.excel_rows)
     rep.groups = len(groups)
 
     fx = job.fx or {}

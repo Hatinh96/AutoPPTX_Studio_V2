@@ -88,7 +88,8 @@ def main(job_dir):
                 excel_path=os.path.join(job_dir, 'excel.xlsx'), photo_dirs=[pdir],
                 out_path=os.path.join(out_dir, out_name), preset=spec.get('preset'),
                 avatar_dir=spec.get('avatar_dir'), order_list_path=order if os.path.isfile(order) else None,
-                bg_image=spec.get('bg_image'), row_overrides=spec.get('row_overrides'))
+                bg_image=spec.get('bg_image'), row_overrides=spec.get('row_overrides'),
+                order_entries=spec.get('list_order'), list_name=spec.get('list_name') or '')
 
         files, skipped = [], []
         tot = {'slides': 0, 'groups': 0, 'seconds': 0.0, 'unmatched': [], 'fuzzy': [], 'missing_avatars': [],

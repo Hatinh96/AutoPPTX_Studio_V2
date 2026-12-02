@@ -1718,6 +1718,64 @@ def plan_percent(name):
     return overall, by
 
 
+_ORDER_CODE_HEADS = ('report code', 'code report', 'code_rp', 'code rp', 'ma rp', 'ma report', 'code_report')
+_ORDER_NO_HEADS = ('no', 'no.', 'stt', 'so thu tu', 'n0')
+
+
+def _plain_head(v):
+    t = unicodedata.normalize('NFD', str(v or '')).replace('đ', 'd').replace('Đ', 'D')
+    return re.sub(r'\s+', ' ', ''.join(ch for ch in t if unicodedata.category(ch) != 'Mn')).strip().lower()
+
+
+def read_order_list(path, sheets=None):
+    """List bán hàng gửi khách → thứ tự điểm + số «No.» + nhóm, ĐÚNG như file Excel.
+
+    Đọc mọi sheet có cột mã RP («Report Code», «Code Report», «Code_RP», «Mã RP» — không lấy «BD Code») theo thứ
+    tự sheet trong file; dòng tiêu đề nhóm («COFFEE SHOP AND MILK TEA IN HO CHI MINH») thành `group`; bỏ dòng
+    «Total…»; điểm nhiều dòng (mỗi khu một dòng) tính một lần; mã lặp ở sheet sau bỏ qua.
+    → [{'code', 'no', 'group', 'sheet'}]. `no` = số trong cột No./STT (None nếu dòng không ghi số).
+    """
+    import openpyxl
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    out, seen = [], set()
+    want = {str(s).strip().casefold() for s in (sheets or []) if str(s).strip()}
+    for ws in wb.worksheets:
+        if want and ws.title.strip().casefold() not in want:
+            continue
+        rows = list(ws.iter_rows(values_only=True))
+        code_i = no_i = head = None
+        for i, row in enumerate(rows[:20]):
+            heads = [_plain_head(v) for v in row]
+            ci = next((j for j, h in enumerate(heads) if h in _ORDER_CODE_HEADS), None)
+            if ci is not None:
+                code_i, head = ci, i
+                no_i = next((j for j, h in enumerate(heads) if h in _ORDER_NO_HEADS), None)
+                break
+        if code_i is None:
+            continue
+        group = ''
+        for row in rows[head + 1:]:
+            cells = list(row) + [None] * (code_i + 2 - len(row))
+            code = re.sub(r'\s+', '', str(cells[code_i] or '')).upper()
+            if not code:
+                # tiêu đề nhóm: chữ ở CỘT ĐẦU, không có mã (dòng khu / địa chỉ của điểm nhiều dòng không tính)
+                first = cells[0]
+                if isinstance(first, str) and first.strip() and not first.strip().isdigit():
+                    t = first.strip()
+                    if not _plain_head(t).startswith(('total', 'tong', '*')):
+                        group = t
+                continue
+            if code in seen or not re.match(r'^[A-Z0-9][A-Z0-9_\-]*$', code):
+                continue
+            seen.add(code)
+            no = cells[no_i] if no_i is not None else None
+            if isinstance(no, float) and no.is_integer():
+                no = int(no)
+            out.append({'code': code, 'no': no if no not in ('', None) else None, 'group': group, 'sheet': ws.title})
+    wb.close()
+    return out
+
+
 def plan_rule(folder_rel, gp_full=False):
     """Quy tắc nghiệm thu của 1 thư mục chiến dịch → (tỉ lệ % | None, [loại màn phải đủ], GP đủ từng khung?).
 
@@ -2064,7 +2122,7 @@ def _ov_status(photos, screens, kind):
     return 'du', 'ĐỦ'
 
 
-def build_store_index(groups, by_code, merged=None, qty_show=None):
+def build_store_index(groups, by_code, merged=None, qty_show=None, list_no=None):
     """List cửa hàng đúng thứ tự nhóm ảnh / slide — không xếp lại theo QA.
 
     Mỗi dòng: STT, mã, tên, quận, tỉnh, kênh, số ảnh, số màn, đủ/thiếu.
@@ -2082,8 +2140,10 @@ def build_store_index(groups, by_code, merged=None, qty_show=None):
         st, label = _ov_status(photos, screens, kind)
         if str(row.get('_SiteStatus') or '').strip().casefold() == 'off':
             label = 'Tạm off — ảnh cũ'
+        ln = (list_no or {}).get(code)
         rows.append({
-            'stt': i,
+            'stt': (ln.get('no') if ln else '') if list_no else i,
+            'group': (ln or {}).get('group') or '',
             'code': str(code or ''),
             'excel_code': str(mcode or row.get('Code_RP') or code or ''),
             'name': str(clean(row.get('Name')) or '').strip() or str(code or ''),
