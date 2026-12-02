@@ -1542,6 +1542,89 @@ def apply_code_fixes(entries, fixes):
     return out, n
 
 
+_CH_STOP = {'shop', 'channel', 'kenh', 'and', 'va', 'cua', 'hang', 'chain', 'the'}
+
+
+def _ch_key(name):
+    """«Coffee Shop & Milktea» / «Coffee & Milk Tea» → «coffeemilktea» (bỏ dấu, ký tự lạ, chữ chung chung)."""
+    t = re.sub(r'\([^)]*\)', ' ', _plain(name))
+    return ''.join(w for w in re.split(r'[^a-z0-9]+', t) if w and w not in _CH_STOP)
+
+
+def channel_mixups(rels, master, merged, max_depth=3):
+    """Ảnh có Code_RP thuộc KÊNH KHÁC với thư mục kênh chứa nó → [{code, name, channel, folder, folder_channel,
+    photos, examples}].
+
+    Thư mục kênh = tầng thư mục có tên khớp tên kênh trong FILE TỔNG («Coffee Shop & Milktea» ↔ «Coffee & Milk
+    Tea»; «Beauty Channel» ↔ mọi kênh «Beauty Salon…»; «Building» KHÁC «Building Premium»). Thư mục đặt tên tự do
+    (không khớp kênh nào) thì lấy kênh chiếm ≥ 80% ảnh trong thư mục làm chuẩn. Mã không có trong FILE TỔNG bỏ qua
+    (đã có gợi ý mã đúng)."""
+    from autopptx2.datasource import match_row, clean
+    P = _pipeline()
+    chans = sorted({str(clean(r.get('Channel')) or '').strip() for r in master.values()} - {''})
+    keys = {c: _ch_key(c) for c in chans}
+
+    def allowed_for(seg):
+        k = _ch_key(seg)
+        if len(k) < 3:
+            return None
+        exact = [c for c in chans if keys[c] == k]
+        if exact:
+            return set(exact)
+        fam = [c for c in chans if keys[c] and (keys[c].startswith(k) or k.startswith(keys[c]))]
+        return set(fam) or None
+
+    code_of = {r: c for c, rs in P.group_names(rels).items() for r in rs}
+    info = {}
+    for code in set(code_of.values()):
+        row, mc, kind = match_row(code, master, merged)
+        if row and kind != 'none':
+            info[code] = (str(mc or code).upper(), str(clean(row.get('Channel')) or '').strip(),
+                          str(clean(row.get('Name')) or '')[:80])
+    # chọn tầng thư mục kênh: tầng có nhiều thư mục khớp tên kênh nhất
+    best_d, best_n = None, 0
+    for d in range(max_depth):
+        segs = {r.split('/')[d] for r in rels if r.count('/') > d}
+        n = sum(1 for sg in segs if allowed_for(sg))
+        if n > best_n:
+            best_d, best_n = d, n
+    groups = {}
+    for r in rels:
+        code = code_of.get(r)
+        if code not in info:
+            continue
+        parts = r.split('/')
+        if best_d is not None and len(parts) > best_d + 1:
+            key = '/'.join(parts[:best_d + 1])
+        elif len(parts) > 2:
+            key = '/'.join(parts[:2])
+        else:
+            continue
+        groups.setdefault(key, []).append((r, code))
+    out = {}
+    for key, items in groups.items():
+        seg = key.rsplit('/', 1)[-1]
+        allowed = allowed_for(seg)
+        expect = ', '.join(sorted(allowed)) if allowed else ''
+        if not allowed:                      # tên tự do: kênh chiếm đa số
+            cnt = {}
+            for _r, code in items:
+                cnt[info[code][1]] = cnt.get(info[code][1], 0) + 1
+            top, n = max(cnt.items(), key=lambda x: x[1])
+            if n / len(items) < 0.8 or len(cnt) < 2:
+                continue
+            allowed, expect = {top}, f'{top} (kênh chiếm đa số trong thư mục)'
+        for r, code in items:
+            canon, ch, name = info[code]
+            if ch and ch not in allowed:
+                o = out.setdefault((key, canon), {'code': canon, 'name': name, 'channel': ch, 'folder': key,
+                                                 'folder_channel': expect, 'photos': 0, 'examples': []})
+                o['photos'] += 1
+                if len(o['examples']) < 3:
+                    o['examples'].append(r)
+    return sorted(out.values(), key=lambda x: (x['folder'], x['code']))
+
+
 def dup_summary(items, multi=False):
     """Tóm tắt ảnh trùng cho AI. Nhiều link: so trong từng link (chưa so chéo giữa các link)."""
     if any((x or {}).get('state') in (None, 'checking') for x in items):
@@ -2166,6 +2249,8 @@ REMOTE_MCP_INSTRUCTIONS = (
     'Muốn thêm chữ / logo / khung / đổi vị trí, màu trên slide (như Canva) thì dùng autopptx_design. '
     'Người dùng gửi LIST BÁN HÀNG (Excel) để so với tool / FILE TỔNG / ảnh: autopptx_compare_list; điểm bị báo thiếu '
     'mà đã có ảnh thì xem ảnh bằng autopptx_view_photos (theo next.calls) đếm số tivi thật — 1 ảnh có thể chụp 2 màn. '
+    'Mã RP nằm nhầm THƯ MỤC KÊNH khác (vd điểm Fastfood trong thư mục Coffee): check_link / compare_list trả '
+    'wrong_channel — báo và hỏi người dùng trước khi xuất. '
     'Ảnh đặt SAI Code_RP: autopptx_check_link / autopptx_compare_list tự gợi ý mã đúng (code_suggestions, '
     'wrong_codes) — hỏi người dùng rồi xuất với code_fixes để ảnh vào đúng slide. '
     'Ảnh thường chia thư mục theo chiến dịch, tên có tỉ lệ chụp nghiệm thu («… - 100%», «… - 10%»): ĐỌC TÊN THƯ MỤC — '
@@ -3982,6 +4067,10 @@ class Handler(BaseHTTPRequestHandler):
                'plans': plan_checks(rels, list_rows, master, merged, (date_info or {}).get('old'),
                                     bool(d.get('gp_full'))) if rels else None,
                'truncated': any(len(x) > lim for x in (miss, nim, offl, extra))}
+        if rels:
+            mx = channel_mixups(rels, master, merged)
+            if mx:
+                out['wrong_channel'] = mx[:100]
         if photos_state == 'checked':
             miss_codes = [r.get('matched_code') or r['code'] for r in rep_['rows'] if r['status'] == 'missing']
             sug = suggest_codes(groups, master, merged, miss_codes, coords)
@@ -4697,6 +4786,21 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             except ApiError:
                 pass
         out['exif'] = exif_summary(ex)
+        try:
+            row_x = self.excel_for(self._mcp_con, self._mcp_uid)
+            src = sources_cached(self._mcp_con, row_x) if row_x else None
+            if src:
+                from autopptx2.datasource import build_merged_groups
+                mx = channel_mixups(lst.get('files') or [], src.excel.by_code(None), build_merged_groups(src.excel.by_code(None)))
+                if mx:
+                    out['wrong_channel'] = mx[:100]
+                    out['wrong_channel_note'] = (
+                        f'⚠️ {len(mx)} mã nằm trong thư mục KÊNH KHÁC với kênh của nó trong FILE TỔNG (vd ảnh điểm '
+                        'Fastfood bỏ nhầm vào thư mục Coffee) — báo người dùng: mã, tên điểm, kênh thật, thư mục đang '
+                        'chứa. Có thể chụp đúng nhưng bỏ nhầm thư mục (dời ảnh sang đúng thư mục kênh) hoặc đặt nhầm '
+                        'mã (sửa tên ảnh). Hỏi trước khi xuất.')
+        except ApiError:
+            pass
         if out.get('codes_not_in_file_tong'):
             try:
                 row_x = self.excel_for(self._mcp_con, self._mcp_uid)
@@ -4845,6 +4949,10 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             d.pop('next', None)
             if calls:
                 d['next'] = {'tool': 'autopptx_view_photos', 'calls': calls[:20]}
+        if d.get('wrong_channel'):
+            d['how'] = (f'⚠️ LỘN KÊNH: wrong_channel = {len(d["wrong_channel"])} mã nằm trong thư mục kênh khác với kênh '
+                        'của nó trong FILE TỔNG — báo người dùng (mã, tên, kênh thật, thư mục) và hỏi: bỏ nhầm thư mục hay '
+                        'đặt nhầm mã. ' + d['how'])
         if d.get('wrong_codes'):
             d['how'] = ('ẢNH SAI MÃ: wrong_codes = ảnh có mã không có trong FILE TỔNG kèm gợi ý mã đúng; điểm thiếu ảnh có '
                         'maybe_wrong_named_photos (plan: maybe_wrong_named) thì RẤT CÓ THỂ ảnh đã chụp nhưng đặt sai tên — '

@@ -852,6 +852,38 @@ class DesignServerTest(T.RemoteMcpTest):
         self.assertEqual([(x['code'], x['photos'], x['screens']) for x in p['fewer_photos_than_screens']],
                          [('MELODYA', 1, 16), ('MELODYB', 1, 16)])
 
+    def test_channel_mixups(self):
+        """Mã RP thuộc kênh khác bị lộn vào thư mục kênh: «Coffee Shop & Milktea» ↔ «Coffee & Milk Tea»; «Beauty
+        Channel» nhận mọi kênh Beauty Salon…; «Building» khác «Building Premium»; thư mục tên tự do → kênh đa số."""
+        from autopptx2.datasource import build_merged_groups
+        m = {}
+        for c, ch in (('HL1', 'Coffee & Milk Tea'), ('PL1', 'Coffee & Milk Tea'), ('KFC1', 'Fastfood'),
+                      ('KFC2', 'Fastfood'), ('SALON1', 'Beauty Salon'), ('SHINE1', 'Beauty Salon (30Shine)'),
+                      ('TOA1', 'Building'), ('PREM1', 'Building Premium'), ('HL2', 'Coffee & Milk Tea'),
+                      ('HL3', 'Coffee & Milk Tea'), ('HL4', 'Coffee & Milk Tea'), ('HL5', 'Coffee & Milk Tea')):
+            m[c] = {'Code_RP': c, 'Name': 'Điểm ' + c, 'Channel': ch}
+        mg = build_merged_groups(m)
+        rels = ['W47/Coffee Shop & Milktea/Rohto - 100%/HL1 (1).jpg', 'W47/Coffee Shop & Milktea/Rohto - 100%/KFC1 (1).jpg',
+                'W47/Coffee Shop & Milktea/Omoda - 10%/PL1 (1).jpg', 'W47/Fastfood/CJ - 10%/KFC2 (1).jpg',
+                'W47/Beauty Channel/X - 10%/SALON1 (1).jpg', 'W47/Beauty Channel/X - 10%/SHINE1 (1).jpg',
+                'W47/Building/Rohto - 100%/TOA1 (1).jpg', 'W47/Building/Rohto - 100%/PREM1 (1).jpg',
+                'W47/Building/Rohto - 100%/ZZZ (1).jpg']
+        mx = {x['code']: x for x in self.S.channel_mixups(rels, m, mg)}
+        self.assertEqual(set(mx), {'KFC1', 'PREM1'})
+        self.assertEqual((mx['KFC1']['channel'], mx['KFC1']['folder'], mx['KFC1']['folder_channel']),
+                         ('Fastfood', 'W47/Coffee Shop & Milktea', 'Coffee & Milk Tea'))
+        # thư mục đặt tên tự do: kênh chiếm đa số (≥ 80%) làm chuẩn
+        rels2 = [f'W/Tuan nay HCM/HL{i} (1).jpg' for i in range(1, 6)] + ['W/Tuan nay HCM/KFC1 (1).jpg',
+                                                                          'W/Khac/KFC2 (1).jpg']
+        mx2 = self.S.channel_mixups(rels2, m, mg)
+        self.assertEqual([(x['code'], x['folder']) for x in mx2], [('KFC1', 'W/Tuan nay HCM')])
+        self.assertIn('đa số', mx2[0]['folder_channel'])
+        # web / AI so list: có wrong_channel
+        sess = self.login('agent@x.vn', 'agentpass1')
+        st, r = self.req('POST', '/api/compare/list', sess, {'files': ['W48/Building/LNK01 (1).jpg'], 'codes': ['LNK01']})
+        self.assertEqual(st, 200, r)
+        self.assertNotIn('wrong_channel', r)          # LNK01 là Building, nằm đúng thư mục Building
+
     def test_view_photos_all_and_offset(self):
         """AI xem tới 24 ảnh mỗi mã; còn ảnh thì có next (offset) để xem tiếp — không kết luận khi chưa xem hết."""
         _, tok = self.full_connect()
