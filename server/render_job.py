@@ -89,7 +89,9 @@ def main(job_dir):
                 out_path=os.path.join(out_dir, out_name), preset=spec.get('preset'),
                 avatar_dir=spec.get('avatar_dir'), order_list_path=order if os.path.isfile(order) else None,
                 bg_image=spec.get('bg_image'), row_overrides=spec.get('row_overrides'),
-                order_entries=spec.get('list_order'), list_name=spec.get('list_name') or '')
+                order_entries=spec.get('list_order'), list_name=spec.get('list_name') or '',
+                list_number=spec.get('list_number') or 'no', list_sheets=spec.get('list_sheets'),
+                list_photo_number=spec.get('list_photo_number', True))
 
         files, skipped = [], []
         tot = {'slides': 0, 'groups': 0, 'seconds': 0.0, 'unmatched': [], 'fuzzy': [], 'missing_avatars': [],
@@ -131,6 +133,12 @@ def main(job_dir):
                         ' — không chèn ô trống.')
             if i == 1 or not label:
                 st['stats'] = prep.stats
+            ls = prep.stats.get('list')
+            if ls:                      # nhiều plan: cộng dồn điểm trong / ngoài list
+                t = tot.setdefault('list', {'list_points': ls['list_points'], 'in_list': 0, 'not_in_list': [],
+                                            'numbering': ls['numbering']})
+                t['in_list'] += ls['in_list']
+                t['not_in_list'] = (t['not_in_list'] + [c for c in ls['not_in_list'] if c not in t['not_in_list']])[:300]
             st['msg'] = head + f"{prep.stats['groups']} nhóm ảnh → khoảng {prep.stats['slides_est']} slide"
             write(True)
 
@@ -161,6 +169,8 @@ def main(job_dir):
         st['report'] = {'slides': tot['slides'], 'groups': tot['groups'], 'seconds': round(tot['seconds'], 1),
                         'unmatched': tot['unmatched'][:500], 'fuzzy': tot['fuzzy'][:500],
                         'missing_avatars': tot['missing_avatars'][:500]}
+        if tot.get('list'):
+            st['report']['list'] = tot['list']
         if mark:
             st['report']['missing_slides'] = tot['blank_slides'][:500]
             st['report']['missing_cells'] = sum(b['blanks'] for b in tot['blank_slides'])

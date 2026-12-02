@@ -298,7 +298,8 @@ def apply_row_overrides(by_code, overrides):
 
 
 def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
-            order_list_path=None, bg_image=None, row_overrides=None, order_entries=None, list_name=''):
+            order_list_path=None, bg_image=None, row_overrides=None, order_entries=None, list_name='',
+            list_number='no', list_sheets=None, list_photo_number=True):
     """Đọc FILE TỔNG + ảnh → ExportJob giống hệt app desktop."""
     layout, opts = resolve_preset(preset)
 
@@ -307,11 +308,14 @@ def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
         raise ValueError(getattr(excel, 'error', '') or 'Không đọc được FILE TỔNG.')
     order_list = ExcelSource()
     entries = [e for e in (order_entries or []) if isinstance(e, dict) and e.get('code')]
+    if entries and str(list_number or 'no').lower() in ('seq', 'group', 'none'):
+        from .datasource import number_entries
+        entries = number_entries(entries, list_number)
     if order_list_path and os.path.isfile(order_list_path):
         if not entries:
             try:                     # list bán hàng gửi khách: thứ tự + số No. + nhóm đúng như file
                 from .datasource import read_order_list
-                entries = read_order_list(order_list_path)
+                entries = read_order_list(order_list_path, list_sheets, list_number or 'no')
             except Exception:
                 entries = []
         if not entries:
@@ -342,7 +346,7 @@ def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
         channel=ch, all_cities=ALL_CITIES, all_districts=ALL_DISTRICTS,
         all_channels=ALL_CHANNELS)
     sort_rows = list(order_list.rows or []) or list(excel.rows or [])
-    list_no = {}
+    list_no, list_stats = {}, None
     if entries:
         # có list bán hàng → slide ĐÚNG thứ tự list (bất kể ô «Xếp slide»), điểm ngoài list xếp cuối
         pos = {}
@@ -363,6 +367,12 @@ def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
         inl.sort(key=lambda x: x[0][0])
         groups = OrderedDict((code, list(files)) for _h, code, files in inl)
         list_no = {code: {'no': h[1].get('no'), 'group': h[1].get('group') or ''} for h, code, _f in inl}
+        from .datasource import NUMBER_EXPORTED
+        if str(list_number or '').strip().lower() in NUMBER_EXPORTED:     # 1, 2, 3… chỉ các điểm được xuất
+            for k, code in enumerate(list_no, 1):
+                list_no[code]['no'] = k
+        list_stats = {'list_points': len(pos), 'in_list': len(inl), 'not_in_list': list(outl)[:300],
+                      'numbering': str(list_number or 'no')}
         for code, files in order_groups(outl, by_code, merged, excel.rows, opts.get('sort_mode', 'city'),
                                         order_rows=sort_rows).items():
             groups[code] = list(files)
@@ -409,6 +419,7 @@ def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
         sort_mode=opts.get('sort_mode', 'city'),
         sort_rows=sort_rows,
         list_no=list_no,
+        list_photo_number=bool(list_photo_number),
         list_name=list_name or (os.path.basename(order_list_path) if order_list_path and list_no else ''),
         city_filter=opts.get('city_filter', ALL_CITIES),
         district_filter=opts.get('district_filter', ALL_DISTRICTS),
@@ -440,6 +451,7 @@ def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
         'files_est': nf,
         'avatars': len(avatar_map),
         'write_checklist': bool(opts.get('write_checklist', True)),
+        'list': list_stats,
     }
     return Prepared(job, qa, stats)
 

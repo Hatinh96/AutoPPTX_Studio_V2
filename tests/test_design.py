@@ -911,6 +911,12 @@ class DesignServerTest(T.RemoteMcpTest):
         self.assertEqual([(e['code'], e['no'], e['group']) for e in L],
                          [('LNK02', 1, 'COFFEE IN HO CHI MINH'), ('ZZ9', 2, 'COFFEE IN HO CHI MINH'),
                           ('LNK01', 1, 'COFFEE IN HA NOI')])
+        # tuỳ chỉnh đánh số: cột A (= No.), liên tục, từng nhóm, không đánh, cột chữ (B = BD Code)
+        self.assertEqual([e['no'] for e in read_order_list(path, ['F&B List'], 'A')], [1, 2, 1])
+        self.assertEqual([e['no'] for e in read_order_list(path, ['F&B List'], 'seq')], [1, 2, 3])
+        self.assertEqual([e['no'] for e in read_order_list(path, ['F&B List'], 'group')], [1, 2, 1])
+        self.assertEqual([e['no'] for e in read_order_list(path, ['F&B List'], 'none')], [None, None, None])
+        self.assertEqual([e['no'] for e in read_order_list(path, ['F&B List'], 'B')], ['NGANBD', 'NGANBD', 'HABD'])
         self.assertEqual(self.S.parse_list_order('7 LNK02\n3. lnk01'),
                          [{'code': 'LNK02', 'no': 7, 'group': ''}, {'code': 'LNK01', 'no': 3, 'group': ''}])
         # AI xuất với list_order: LNK02 (No. 7) trước LNK01 (No. 3), mã ngoài list (KHONGCO) ở cuối
@@ -927,7 +933,8 @@ class DesignServerTest(T.RemoteMcpTest):
         self.assertEqual(out['state'], 'done', out)
         d = os.path.join(self.S.job_dir(out['job_id']), 'out')
         prs = Presentation(os.path.join(d, 'Theo list.pptx'))
-        texts = [' | '.join(sh.text_frame.text for sh in sl.shapes if sh.has_text_frame) for sl in prs.slides]
+        texts = [' | '.join(sh.text_frame.text for sh in sl.shapes if sh.has_text_frame and not sh.name.startswith('STT '))
+                 for sl in prs.slides]
         titles = [t for t in texts if 'Report' in t and 'LIST CỬA HÀNG' not in t]
         self.assertTrue(titles[0].upper().startswith('7. ĐIỂM LNK02'), titles)
         self.assertTrue(titles[1].upper().startswith('3. ĐIỂM LNK01'), titles)
@@ -941,6 +948,41 @@ class DesignServerTest(T.RemoteMcpTest):
         xs = load_workbook(os.path.join(d, 'Theo list_list_cuahang.xlsx')).active
         self.assertEqual([c.value for c in xs[1]][:1] + [c.value for c in xs[1]][-1:], ['No. (list)', 'Nhóm (list)'])
         self.assertEqual([xs.cell(r, 1).value for r in (2, 3)], [7, 3])
+        # job_status báo điểm có ảnh nhưng không có trong list
+        self.assertEqual(out['list_check']['exported_in_list'], 2)
+        self.assertIn('KHONGCO', out['list_check']['exported_not_in_list'])
+        # «đánh số liên tục 1, 2, 3» → export: chỉ các điểm được xuất, không nhảy số; chữ ở cột khác giữ nguyên
+        err, out = self.tool(at, 'autopptx_export_from_link', {
+            'link': 'https://drive.google.com/drive/folders/abc', 'title': 'Lien tuc', 'list_number': 'export',
+            'list_order': json.dumps([{'no': 7, 'code': 'LNK02'}, {'no': 9, 'code': 'CHUACOANH'},
+                                      {'no': 'HN-03', 'code': 'LNK01'}])})
+        self.assertFalse(err, out)
+        t0 = time.time()
+        while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+            err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+        self.assertEqual(out['state'], 'done', out)
+        prs = Presentation(os.path.join(self.S.job_dir(out['job_id']), 'out', 'Lien tuc.pptx'))
+        texts = [' | '.join(sh.text_frame.text for sh in sl.shapes if sh.has_text_frame and not sh.name.startswith('STT '))
+                 for sl in prs.slides]
+        titles = [t for t in texts if 'Report' in t and 'LIST CỬA HÀNG' not in t]
+        self.assertTrue(titles[0].upper().startswith('1. ĐIỂM LNK02'), titles)
+        self.assertTrue(titles[1].upper().startswith('2. ĐIỂM LNK01'), titles)
+        # số STT đóng lên góc từng ảnh: điểm nhiều ảnh «2-1», «2-2»; tắt được bằng photo_number=false
+        badges = [sh.name for sl in prs.slides for sh in sl.shapes if sh.name.startswith('STT ')]
+        self.assertIn('STT 2-1', badges)
+        self.assertIn('STT 2-2', badges)
+        self.assertFalse([b for b in badges if b.startswith('STT 3')], badges)      # KHONGCO ngoài list: không số
+        err, out = self.tool(at, 'autopptx_export_from_link', {
+            'link': 'https://drive.google.com/drive/folders/abc', 'title': 'Khong so anh', 'photo_number': False,
+            'list_order': json.dumps([{'no': 7, 'code': 'LNK02'}, {'no': 3, 'code': 'LNK01'}])})
+        self.assertFalse(err, out)
+        t0 = time.time()
+        while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+            err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+        self.assertEqual(out['state'], 'done', out)
+        prs = Presentation(os.path.join(self.S.job_dir(out['job_id']), 'out', 'Khong so anh.pptx'))
+        self.assertFalse([sh.name for sl in prs.slides for sh in sl.shapes if sh.name.startswith('STT ')])
+        self.assertEqual(self.S.parse_list_order([{'no': 'HN-03', 'code': 'lnk01'}])[0]['no'], 'HN-03')
 
     def test_view_photos_all_and_offset(self):
         """AI xem tới 24 ảnh mỗi mã; còn ảnh thì có next (offset) để xem tiếp — không kết luận khi chưa xem hết."""

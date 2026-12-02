@@ -1288,10 +1288,17 @@ def folder_summary(rels, limit=300):
     out = []
     for top in sorted(groups, key=lambda t: (t == '', t.casefold())):
         rs = groups[top]
-        subs = {x[len(base) + len(top) + 1:].split('/', 1)[0] for x in rs
-                if top and '/' in x[len(base) + len(top) + 1:]}
-        out.append({'folder': top or ROOT_LABEL, 'photos': len(rs), 'codes': len(P.group_names(rs)),
-                    'subfolders': len(subs)})
+        subs = {}
+        for x in rs:
+            tail = x[len(base) + len(top) + 1:] if top else ''
+            if top and '/' in tail:
+                subs.setdefault(tail.split('/', 1)[0], []).append(x)
+        row = {'folder': top or ROOT_LABEL, 'photos': len(rs), 'codes': len(P.group_names(rs)),
+               'subfolders': len(subs)}
+        if subs:            # tên thư mục con (vd chiến dịch trong kênh) — truyền nguyên «folder» vào folders để chỉ lấy nó
+            row['children'] = [{'folder': f'{top}/{n}', 'photos': len(subs[n]), 'codes': len(P.group_names(subs[n]))}
+                               for n in sorted(subs, key=str.casefold)[:40]]
+        out.append(row)
     return {'base': base.rstrip('/'), 'count': len(out), 'folders': out[:limit], 'more': max(0, len(out) - limit)}
 
 
@@ -1659,7 +1666,11 @@ def parse_list_order(v):
         no = x.get('no', x.get('No', x.get('stt')))
         if isinstance(no, str) and no.strip().isdigit():
             no = int(no.strip())
-        out.append({'code': code, 'no': no if isinstance(no, (int, float)) else None,
+        if isinstance(no, float) and no.is_integer():
+            no = int(no)
+        if isinstance(no, str):                 # người dùng bảo đánh theo cột khác (vd BD Code «HCM-023») → giữ chữ
+            no = no.strip()[:24] or None
+        out.append({'code': code, 'no': no if isinstance(no, (int, float, str)) else None,
                     'group': str(x.get('group') or x.get('nhom') or '')[:120]})
     return out
 
@@ -2297,7 +2308,12 @@ REMOTE_MCP_INSTRUCTIONS = (
     'tivi (DP / LCD) mỗi màn 1 ảnh, màn GP (khung poster) chỉ cần 1 ảnh đại diện / điểm trừ khi ghi «100% GP» hoặc '
     'người dùng yêu cầu (gp_full=true). '
     'Người dùng GỬI LIST BÁN HÀNG (Excel) rồi bảo xuất: truyền list_order (thứ tự + số No. + nhóm đúng như file) '
-    'hoặc list_link — slide ra ĐÚNG thứ tự list, tiêu đề slide và trang «List cửa hàng» đánh số như list. '
+    'hoặc list_link — slide ra ĐÚNG thứ tự list, tiêu đề slide và trang «List cửa hàng» đánh số như list, số STT '
+    'cũng đóng lên góc từng ảnh («20», nhiều ảnh «20-1», «20-2»; tắt bằng photo_number=false). '
+    'Người dùng TUỲ CHỈNH CÁCH ĐÁNH SỐ («đánh STT theo cột A», «theo cột BD Code», «đánh liên tục 1, 2, 3», «đánh lại '
+    'từ 1 mỗi thành phố», «không đánh số»): làm đúng yêu cầu bằng list_number — với list_order thì ghi vào no đúng '
+    'giá trị ô ở cột người dùng chỉ (số hoặc chữ), với list_link thì truyền list_number = chữ cột / tên cột; không '
+    'tự đổi sang cách khác, không rõ cột nào thì hỏi lại. '
     'Người dùng muốn NHÌN SLIDE LÀ THẤY CHỖ THIẾU: xuất với mark_missing=true (+ codes = list): mỗi chiến dịch 1 file, '
     'chiến dịch 100% có ô «THIẾU ẢNH»; xong báo missing_slides (file, slide số mấy, điểm, thiếu mấy màn). '
     'Nhiều link (vd mỗi khu vực một link): truyền links=[…] để gộp. Link có nhiều plan / thư mục con: '
@@ -2398,6 +2414,20 @@ REMOTE_TOOLS = [
                       'dòng) chỉ ghi 1 lần.'),
         list_link=_T('Hoặc link file Excel list bán hàng trên Drive / OneDrive / Google Sheets — máy chủ tự đọc thứ '
                      'tự + số No. + nhóm (thay cho list_order).'),
+        list_number=_T('Cách ĐÁNH SỐ slide theo list (người dùng tuỳ chỉnh): "no" (mặc định: cột No./STT của list) | '
+                       'chữ cột Excel "A", "B"… hoặc tên cột tiêu đề (vd "BD Code") — lấy giá trị ô ở cột đó | '
+                       '"export" (1, 2, 3… LIÊN TỤC chỉ các điểm ĐƯỢC XUẤT, không nhảy số — dùng khi người dùng bảo '
+                       '«đánh số liên tục 1, 2, 3») | "seq" (vị trí của điểm trong CẢ list, đếm xuyên các nhóm: điểm '
+                       'chưa có ảnh vẫn chiếm số nên slide có thể nhảy số) | "group" (vị trí trong list, đánh lại từ 1 '
+                       'mỗi nhóm / thành phố) | "none" (không đánh số). Chữ cột / tên cột chỉ máy chủ tự đọc được khi '
+                       'dùng list_link; với list_order thì bạn ghi sẵn giá trị ô cột đó vào no của từng dòng (và vẫn '
+                       'truyền list_number để ghi nhận). "export" / "seq" / "group" / "none" dùng được cho cả hai. '
+                       'Xong, autopptx_job_status trả list_check (điểm có ảnh nhưng không có trong list).'),
+        list_sheets={'type': 'array', 'items': {'type': 'string'},
+                     'description': 'Chỉ đọc các sheet này của file list (vd ["F&B List"]); bỏ trống = mọi sheet có cột mã RP'},
+        photo_number=_B('Đóng SỐ STT CỦA LIST lên góc trên-trái TỪNG ẢNH trên slide (điểm 1 ảnh: «20»; nhiều ảnh: '
+                        '«20-1», «20-2»… — ô «THIẾU ẢNH» cũng mang số). Mặc định BẬT khi xuất theo list; người dùng '
+                        'bảo «không đóng số lên ảnh» thì truyền false.'),
         slides_per_file=_I('Tách file mỗi N slide, vd 200 (0 = một file)'),
         stamp_datetime=_B('Đóng dấu ngày giờ chụp (EXIF) lên ảnh. Bỏ trống = theo mặc định (autopptx_get_default.stamps)'),
         stamp_location=_B('In địa chỉ theo GPS (EXIF) của ảnh. Bỏ trống = theo mặc định'),
@@ -3675,6 +3705,13 @@ class Handler(BaseHTTPRequestHandler):
         safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', '_', title).strip(' ._') or 'Report'
         # list bán hàng gửi khách: slide xuất ĐÚNG thứ tự list, đánh số «No.» như list
         list_order, list_name = parse_list_order(d.get('list_order')), str(d.get('list_name') or '')[:120]
+        # đánh số: 'no' (cột No./STT của list) | cột Excel 'A'… / tên cột | 'seq' liên tục | 'group' | 'none'
+        list_number = str(d.get('list_number') or preset['opts'].get('list_number') or 'no').strip()[:40]
+        list_sheets = [str(x)[:80] for x in (d.get('list_sheets') or preset['opts'].get('list_sheets') or [])
+                       if str(x).strip()][:20]
+        # đóng số STT của list lên góc từng ảnh (mặc định bật khi xuất theo list)
+        lpn = d.get('photo_number') if d.get('photo_number') is not None else preset['opts'].get('list_photo_number')
+        list_photo_number = True if lpn is None else str(lpn).strip().lower() not in ('false', '0', 'no', 'off', '')
         if d.get('list_link') and not list_order:
             LF = _linkfetch()
             try:
@@ -3687,7 +3724,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with os.fdopen(fd, 'wb') as f:
                     f.write(ldata)
-                list_order = read_order_list(tmp)
+                list_order = read_order_list(tmp, list_sheets, list_number)
             except Exception:
                 raise ApiError(400, 'Không đọc được file list bán hàng (cần Excel có cột Report Code / Code_RP).')
             finally:
@@ -3711,6 +3748,8 @@ class Handler(BaseHTTPRequestHandler):
                 'mark_missing': bool(d.get('mark_missing') or preset['opts'].get('mark_missing')),
                 'gp_full': bool(d.get('gp_full') or preset['opts'].get('gp_full')),
                 'list_order': list_order, 'list_name': list_name,
+                'list_number': list_number, 'list_sheets': list_sheets,
+                'list_photo_number': list_photo_number,
                 'row_overrides': row_overrides}
         with open(os.path.join(jd, 'job.json'), 'w', encoding='utf-8') as f:
             json.dump(spec, f, ensure_ascii=False)
@@ -4947,7 +4986,9 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         if (fs.get('count') or 0) > 1:
             out['plans_note'] = (f'Link có {fs["count"]} thư mục con / plan (tầng «{fs.get("base") or "gốc"}»). Hỏi người '
                                  'dùng: xuất CHUNG một file, MỖI PLAN MỘT FILE (split_by_folder=true), hay CHỈ VÀI '
-                                 'plan (folders=[tên]).')
+                                 'plan (folders=[tên]). Mỗi thư mục có children = thư mục con bên trong (vd từng '
+                                 'CHIẾN DỊCH của kênh, tên có tỉ lệ nghiệm thu «100%» / «10%»): người dùng chỉ muốn 1 '
+                                 'chiến dịch thì truyền folders=[đúng chuỗi folder của children đó].')
         return out
 
     def mt_compare_list(self, a):
@@ -5060,6 +5101,11 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             body['list_order'] = a['list_order']
         if a.get('list_link'):
             body['list_link'] = a['list_link']
+        for k in ('list_number', 'list_sheets'):
+            if a.get(k):
+                body[k] = a[k]
+        if a.get('photo_number') is not None:
+            body['photo_number'] = a['photo_number']
         if a.get('codes') and not a.get('list_order') and not a.get('list_link'):
             body['codes_order'] = a['codes']        # chỉ có mã: vẫn xếp slide theo thứ tự mã người dùng gửi
         for k in ('preset_id', 'background'):
@@ -5132,6 +5178,15 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         for k in ('unmatched', 'missing_avatars'):
             if rep.get(k):
                 out[k] = rep[k][:100]
+        if rep.get('list'):
+            ls = rep['list']
+            out['list_check'] = {
+                'points_in_list': ls.get('list_points'), 'exported_in_list': ls.get('in_list'),
+                'exported_not_in_list': (ls.get('not_in_list') or [])[:100], 'numbering': ls.get('numbering'),
+                'note': (f'{ls.get("in_list", 0)} điểm xuất theo thứ tự list. '
+                         + (f'{len(ls["not_in_list"])} điểm CÓ ẢNH NHƯNG KHÔNG CÓ TRONG LIST (exported_not_in_list) — '
+                            'xếp cuối, không đánh số: báo người dùng, hỏi giữ hay bỏ (xuất lại với codes).'
+                            if ls.get('not_in_list') else 'Mọi điểm xuất đều có trong list.'))}
         if 'missing_slides' in rep:
             ms = rep['missing_slides']
             out['missing_slides'] = [{k: b.get(k) for k in ('file', 'slide', 'code', 'name', 'blanks', 'photos', 'screens')}

@@ -1618,7 +1618,11 @@ $('#bExport').onclick = () => {
     <div class="card" style="gap:6px;padding:14px">
       <span class="eyebrow">List bán hàng gửi khách (tuỳ chọn)</span>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input type="file" id="xList" accept=".xlsx,.xlsm" class="inp" style="flex:1;min-width:200px"><span class="tiny muted" id="xListName">${S.orderList ? 'Đang dùng: ' + esc(S.orderList.name) : ''}</span></div>
-      <span class="tiny muted">Có list: slide xuất <b>đúng thứ tự list</b>, tiêu đề và trang «List cửa hàng» <b>đánh số No. như list</b> (đọc cột Report Code / Code_RP và No., giữ nhóm từng thành phố).</span>
+      <span class="tiny muted">Có list: slide xuất <b>đúng thứ tự list</b>, tiêu đề và trang «List cửa hàng» <b>đánh số như list</b> (đọc cột Report Code / Code_RP, giữ nhóm từng thành phố).</span>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="f" style="flex:1;min-width:200px">Đánh số
+        <select class="inp" id="xNum"><option value="no">Theo cột No. / STT của list</option><option value="col">Theo cột khác (A, B…)</option><option value="export">Liên tục 1, 2, 3… (chỉ điểm được xuất)</option><option value="seq">Theo vị trí trong cả list (đếm xuyên nhóm)</option><option value="group">Đánh lại từ 1 mỗi nhóm / thành phố</option><option value="none">Không đánh số</option></select></label>
+        <label class="f" id="xNumColW" style="width:110px;display:none">Cột<input class="inp" id="xNumCol" placeholder="A" maxlength="30"></label></div>
+      <label class="tiny" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="xNumPhoto"> Đóng số STT lên góc từng ảnh (vd «20», nhiều ảnh «20-1», «20-2»)</label>
     </div>
     <div class="card" style="gap:10px;padding:14px">
       <label class="c"><input type="checkbox" id="xTs" ${S.opts.fx.use_timestamp ? 'checked' : ''}> Đóng ngày giờ lên ảnh</label>
@@ -1629,6 +1633,13 @@ $('#bExport').onclick = () => {
     {width: 620, onOpen: ov => {
       const fx = S.opts.fx;
       ov.querySelectorAll('[data-out]').forEach(b => b.onclick = () => ov.querySelectorAll('[data-out]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }));
+      { const n = String(S.opts.list_number || 'no'), sel = ov.querySelector('#xNum'), col = ov.querySelector('#xNumCol'), w = ov.querySelector('#xNumColW');
+        const isCol = !['no', 'export', 'seq', 'group', 'none'].includes(n);
+        sel.value = isCol ? 'col' : n; col.value = isCol ? n : ''; w.style.display = isCol ? '' : 'none';
+        const save = () => { S.opts.list_number = sel.value === 'col' ? (col.value.trim() || 'A') : sel.value; w.style.display = sel.value === 'col' ? '' : 'none'; saveDraft(); };
+        sel.onchange = save; col.oninput = save;
+        const ph = ov.querySelector('#xNumPhoto'); ph.checked = S.opts.list_photo_number !== false;
+        ph.onchange = () => { S.opts.list_photo_number = ph.checked; saveDraft(); }; }
       ov.querySelector('#xList').onchange = e => { S.orderList = e.target.files[0] || null; ov.querySelector('#xListName').textContent = S.orderList ? 'Đang dùng: ' + S.orderList.name : ''; };
       ov.querySelector('#xTs').onchange = e => { fx.use_timestamp = e.target.checked; saveDraft(); renderSlide(); if (S.tab === 'dau') renderSide(); };
       ov.querySelector('#xLoc').onchange = e => { fx.stamp_location = e.target.checked; saveDraft(); if (S.tab === 'dau') renderSide(); };

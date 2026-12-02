@@ -1727,14 +1727,54 @@ def _plain_head(v):
     return re.sub(r'\s+', ' ', ''.join(ch for ch in t if unicodedata.category(ch) != 'Mn')).strip().lower()
 
 
-def read_order_list(path, sheets=None):
+def _col_index(spec):
+    """«A» → 0, «AB» → 27; None nếu không phải chữ cái cột Excel."""
+    t = str(spec or '').strip().upper()
+    if not re.fullmatch(r'[A-Z]{1,3}', t):
+        return None
+    n = 0
+    for ch in t:
+        n = n * 26 + (ord(ch) - 64)
+    return n - 1
+
+
+# Từ khoá cách đánh số (không phải chữ cột / tên cột của list)
+NUMBER_KEYWORDS = ('', 'no', 'stt', 'list', 'seq', 'lien_tuc', 'group', 'nhom', 'per_group', 'none', 'khong', 'off',
+                   'export', 'slide', 'xuat')
+NUMBER_EXPORTED = ('export', 'slide', 'xuat')      # 1, 2, 3… chỉ các điểm ĐƯỢC XUẤT (không nhảy số)
+
+
+def number_entries(entries, mode='no'):
+    """Đánh số lại theo yêu cầu: 'no' giữ số list; 'seq' 1, 2, 3… theo thứ tự list; 'group' đánh lại từ 1 mỗi nhóm;
+    'none' không đánh số. Trả danh sách mới (không sửa bản gốc)."""
+    m = str(mode or 'no').strip().lower()
+    if m not in ('seq', 'lien_tuc', 'group', 'nhom', 'per_group', 'none', 'khong', 'off'):
+        return [dict(e) for e in entries]        # 'no' / cột A… / tên cột: giữ số đã đọc từ cột đó
+    out, k, last, kg = [], 0, object(), 0
+    for e in entries:
+        e = dict(e)
+        k += 1
+        if e.get('group') != last:
+            last, kg = e.get('group'), 0
+        kg += 1
+        e['no'] = None if m in ('none', 'khong', 'off') else (kg if m in ('group', 'nhom', 'per_group') else k)
+        out.append(e)
+    return out
+
+
+def read_order_list(path, sheets=None, number='no'):
     """List bán hàng gửi khách → thứ tự điểm + số «No.» + nhóm, ĐÚNG như file Excel.
 
     Đọc mọi sheet có cột mã RP («Report Code», «Code Report», «Code_RP», «Mã RP» — không lấy «BD Code») theo thứ
     tự sheet trong file; dòng tiêu đề nhóm («COFFEE SHOP AND MILK TEA IN HO CHI MINH») thành `group`; bỏ dòng
     «Total…»; điểm nhiều dòng (mỗi khu một dòng) tính một lần; mã lặp ở sheet sau bỏ qua.
     → [{'code', 'no', 'group', 'sheet'}]. `no` = số trong cột No./STT (None nếu dòng không ghi số).
+    `number`: 'no' (mặc định, cột No./STT) | chữ cột Excel ('A', 'B'…) hoặc tên cột tiêu đề → lấy số / chữ ở cột đó |
+    'seq' (liên tục 1, 2, 3…) | 'group' (đánh lại từ 1 mỗi nhóm) | 'none'.
     """
+    kw = str(number or '').strip().lower() in NUMBER_KEYWORDS
+    num_col_letter = None if kw else _col_index(number)
+    num_head = _plain_head(number) if not kw and num_col_letter is None else None
     import openpyxl
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     out, seen = [], set()
@@ -1750,6 +1790,10 @@ def read_order_list(path, sheets=None):
             if ci is not None:
                 code_i, head = ci, i
                 no_i = next((j for j, h in enumerate(heads) if h in _ORDER_NO_HEADS), None)
+                if num_col_letter is not None:
+                    no_i = num_col_letter
+                elif num_head:
+                    no_i = next((j for j, h in enumerate(heads) if h == num_head), no_i)
                 break
         if code_i is None:
             continue
@@ -1771,9 +1815,11 @@ def read_order_list(path, sheets=None):
             no = cells[no_i] if no_i is not None else None
             if isinstance(no, float) and no.is_integer():
                 no = int(no)
+            if isinstance(no, str):
+                no = no.strip() or None
             out.append({'code': code, 'no': no if no not in ('', None) else None, 'group': group, 'sheet': ws.title})
     wb.close()
-    return out
+    return number_entries(out, number)
 
 
 def plan_rule(folder_rel, gp_full=False):

@@ -65,6 +65,7 @@ class ExportJob:
     # list bán hàng gửi khách: {mã ảnh: {'no': số No. trong list, 'group': nhóm}} — slide đánh số như list
     list_no: dict = field(default_factory=dict)
     list_name: str = ''
+    list_photo_number: bool = True                # đóng số STT của list lên góc từng ảnh («20», nhiều ảnh: «20-1»)
     city_filter: str = ''
     district_filter: str = ''
     split_export_by: str = 'none'                 # none | city | district
@@ -748,12 +749,52 @@ def _add_contained_picture(slide, src, bx, by, bw, bh, iar):
         width=Inches(w), height=Inches(h))
 
 
-def _place_images(slide, paths, area_cfg, img_ar, temp_dir, fx=None):
-    """Xếp lưới ảnh trong vùng — None trong paths = ô trống (slide trắng)."""
+def _photo_badge(slide, text, x, y, cell_h):
+    """Nhãn số STT ở góc trên-trái ảnh (ô bo góc nền xanh đậm, chữ trắng) — đơn vị inch."""
+    text = str(text)
+    h = max(0.26, min(0.46, cell_h * 0.085))
+    w = h * (0.9 + 0.5 * len(text))
+    pad = h * 0.22
+    sh = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(x + pad), Inches(y + pad), Inches(w), Inches(h))
+    try:
+        sh.adjustments[0] = 0.3
+    except Exception:
+        pass
+    sh.fill.solid()
+    sh.fill.fore_color.rgb = RGBColor(13, 71, 161)
+    sh.line.color.rgb = RGBColor(255, 255, 255)
+    sh.line.width = Pt(1)
+    sh.shadow.inherit = False
+    tf = sh.text_frame
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+    tf.word_wrap = False
+    tf.text = text
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    para = tf.paragraphs[0]
+    para.alignment = PP_ALIGN.CENTER
+    run = para.runs[0]
+    run.font.size = Pt(max(10, int(h * 72 * 0.6)))
+    run.font.bold = True
+    run.font.color.rgb = RGBColor(255, 255, 255)
+    sh.name = 'STT ' + text
+    return sh
+
+
+def _place_images(slide, paths, area_cfg, img_ar, temp_dir, fx=None, labels=None):
+    """Xếp lưới ảnh trong vùng — None trong paths = ô trống (slide trắng).
+    `labels`: nhãn số STT cho từng ô (cùng thứ tự paths) — đóng ở góc trên-trái ảnh; None / '' = không đóng."""
     paths = list(paths or [])
     num = len(paths)
     if num == 0:
         return
+    labels = list(labels or [])
+
+    def badge(i, x, y, h):
+        if i < len(labels) and labels[i] not in (None, ''):
+            try:
+                _photo_badge(slide, labels[i], x, y, h)
+            except Exception as e:
+                print('Badge err:', e)
     area = (area_cfg['x'], area_cfg['y'], area_cfg['w'],
             area_cfg.get('h', area_cfg['w'] * 0.66))
     gap = area_cfg.get('gap', 0.1)
@@ -764,7 +805,7 @@ def _place_images(slide, paths, area_cfg, img_ar, temp_dir, fx=None):
     bake_fx = FX.needed(fx)
     cells = G.grid_cells(area, num, img_ar, gap)
 
-    for path, (bx, by, bw, bh) in zip(paths, cells):
+    for ci, (path, (bx, by, bw, bh)) in enumerate(zip(paths, cells)):
         if not path:
             try:
                 sh = slide.shapes.add_shape(
@@ -784,6 +825,7 @@ def _place_images(slide, paths, area_cfg, img_ar, temp_dir, fx=None):
                 run.font.color.rgb = RGBColor(200, 60, 60)
             except Exception:
                 pass
+            badge(ci, bx, by, bh)
             continue
         iw = ih = 0
         try:
@@ -847,6 +889,10 @@ def _place_images(slide, paths, area_cfg, img_ar, temp_dir, fx=None):
             pic = _add_contained_picture(slide, src, bx, by, bw, bh, iar)
         if pic is not None and not baked:
             _set_pic_opacity(pic, opacity)
+        if pic is not None:          # ảnh «vừa khung» nhỏ hơn ô → bám góc ảnh thật
+            badge(ci, pic.left / 914400, pic.top / 914400, bh)
+        else:
+            badge(ci, bx, by, bh)
 
 
 def _gradient_bg(w, h, c1=(0, 196, 204), c2=(125, 42, 232)):
@@ -1291,6 +1337,10 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
         batches = G.build_slide_batches(
             paths, job.n_per_slide, sq, job.pad_blank_slides, job.pad_exact)
         K = len(batches)
+        # số STT của list đóng lên từng ảnh: 1 ô → «20», nhiều ô → «20-1», «20-2»… (đếm xuyên các slide của điểm)
+        badge_no = (ln.get('no') if job.list_photo_number and ln and ln.get('no') not in (None, '') else None)
+        cells_total = sum(len(b) for b in batches)
+        cell_seen = 0
         for k, batch in enumerate(batches, 1):
             if cancel is not None and cancel.is_set():
                 raise ExportCancelled()
@@ -1304,6 +1354,8 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
             slide = prs.slides.add_slide(layout_slide)
             slide_count += 1
             rep.slides += 1
+            cell_base = cell_seen
+            cell_seen += len(batch)
             n_blank = sum(1 for x in batch if not x)
             if n_blank:
                 blanks_here.append({'code': code, 'name': name_val, 'slide': slide_count, 'blanks': n_blank,
@@ -1318,7 +1370,11 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
                 if name == 'image' and shown('image'):
                     fx_img = dict(job.fx or {})
                     fx_img.update(location_fx_fields(row))
-                    _place_images(slide, batch, L['image'], job.img_ar, temp_dir, fx_img)
+                    labs = None
+                    if badge_no is not None:
+                        labs = [str(badge_no) if cells_total <= 1 else f'{badge_no}-{cell_base + j}'
+                                for j in range(1, len(batch) + 1)]
+                    _place_images(slide, batch, L['image'], job.img_ar, temp_dir, fx_img, labs)
                 if name == 'avatar' and shown('avatar') and avatar_path:
                     try:
                         _place_avatar(slide, avatar_path, L['avatar'], temp_dir)
