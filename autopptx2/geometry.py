@@ -170,12 +170,13 @@ def slide_images(paths, n_per_slide):
     return [p for p in (paths or []) if p][:cap]
 
 
-def build_slide_batches(paths, n_per_slide, screen_count=0, pad_blank=False):
-    """Chia ảnh thành các slide. pad_blank + screen_count → đủ ô theo số màn."""
+def build_slide_batches(paths, n_per_slide, screen_count=0, pad_blank=False, exact=False):
+    """Chia ảnh thành các slide. pad_blank + screen_count → đủ ô theo số màn.
+    exact (ô trống báo thiếu): số ô = đúng số màn (không lấp thêm cho đủ lưới slide)."""
     n = per_slide_max(n_per_slide)
     paths = [p for p in (paths or []) if p]
     if pad_blank and int(screen_count or 0) > 0:
-        need = int(math.ceil(int(screen_count) / n) * n)
+        need = int(screen_count) if exact else int(math.ceil(int(screen_count) / n) * n)
         total_cells = max(len(paths), need)
         cells = paths + [None] * max(0, total_cells - len(paths))
         return [cells[i:i + n] for i in range(0, len(cells), n)]
@@ -184,8 +185,8 @@ def build_slide_batches(paths, n_per_slide, screen_count=0, pad_blank=False):
     return [paths[i:i + n] for i in range(0, len(paths), n)]
 
 
-def slides_for_group(paths, n_per_slide, screen_count=0, pad_blank=False):
-    return len(build_slide_batches(paths, n_per_slide, screen_count, pad_blank))
+def slides_for_group(paths, n_per_slide, screen_count=0, pad_blank=False, exact=False):
+    return len(build_slide_batches(paths, n_per_slide, screen_count, pad_blank, exact))
 
 
 def grid_dims(n):

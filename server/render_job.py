@@ -70,9 +70,18 @@ def main(job_dir):
         order = os.path.join(job_dir, 'order.xlsx')
         images = spec.get('output') == 'images'
         photos = os.path.join(job_dir, 'photos')
-        parts = split_dirs(photos) if spec.get('split_by_folder') else []
-        if len(parts) <= 1:
+        mark = bool(spec.get('mark_missing')) and not images
+        rel_of = {}
+        if mark:                         # ô trống báo thiếu: mỗi thư mục chiến dịch một file
+            camps = campaign_dirs(photos)
+            parts = [(lab, d) for lab, d, _rel in camps]
+            rel_of = {lab: rel for lab, _d, rel in camps}
+        else:
+            parts = split_dirs(photos) if spec.get('split_by_folder') else []
+        if len(parts) <= 1 and not (mark and parts):
             parts = [('', photos)]
+            if mark:
+                rel_of = {'': ''}
 
         def prepare(pdir, out_name):
             return P.prepare(
@@ -82,7 +91,9 @@ def main(job_dir):
                 bg_image=spec.get('bg_image'), row_overrides=spec.get('row_overrides'))
 
         files, skipped = [], []
-        tot = {'slides': 0, 'groups': 0, 'seconds': 0.0, 'unmatched': [], 'fuzzy': [], 'missing_avatars': []}
+        tot = {'slides': 0, 'groups': 0, 'seconds': 0.0, 'unmatched': [], 'fuzzy': [], 'missing_avatars': [],
+               'blank_slides': []}
+        add_codes = spec.get('mark_missing_add') or {}
         cancelled = False
         stem, ext = os.path.splitext(name)
         for i, (label, pdir) in enumerate(parts, 1):
@@ -99,6 +110,22 @@ def main(job_dir):
                 skipped.append(f'{label}: {e}')
                 log(f'Bỏ qua {label}: {e}')
                 continue
+            if mark:
+                rel = rel_of.get(label, '')
+                pct, types = plan_info(rel)
+                if pct is not None and pct >= 100:
+                    from autopptx2.datasource import _QTY_SHOW_ORDER
+                    prep.job.pad_blank_slides = True
+                    prep.job.pad_exact = True
+                    prep.job.pad_qty_show = {k: k in types for k in _QTY_SHOW_ORDER} if types else None
+                    for c in add_codes.get(rel) or []:          # điểm trong list chưa có ảnh nào ở chiến dịch này
+                        prep.job.groups.setdefault(c, [])
+                    log(f'{head}chiến dịch 100% — chèn ô «THIẾU ẢNH» theo số màn'
+                        f'{" " + "/".join(types) if types else ""}.')
+                else:
+                    prep.job.pad_blank_slides = False
+                    log(f'{head}' + ('chụp mẫu ' + f'{pct:g}%' if pct is not None else 'tên không ghi %') +
+                        ' — không chèn ô trống.')
             if i == 1 or not label:
                 st['stats'] = prep.stats
             st['msg'] = head + f"{prep.stats['groups']} nhóm ảnh → khoảng {prep.stats['slides_est']} slide"
@@ -123,6 +150,7 @@ def main(job_dir):
             for k in ('unmatched', 'missing_avatars'):
                 tot[k] += list(getattr(rep, k))
             tot['fuzzy'] += [list(x) for x in rep.fuzzy]
+            tot['blank_slides'] += list(getattr(rep, 'blank_slides', None) or [])
             if rep.cancelled:
                 cancelled = True
                 break
@@ -130,6 +158,9 @@ def main(job_dir):
         st['report'] = {'slides': tot['slides'], 'groups': tot['groups'], 'seconds': round(tot['seconds'], 1),
                         'unmatched': tot['unmatched'][:500], 'fuzzy': tot['fuzzy'][:500],
                         'missing_avatars': tot['missing_avatars'][:500]}
+        if mark:
+            st['report']['missing_slides'] = tot['blank_slides'][:500]
+            st['report']['missing_cells'] = sum(b['blanks'] for b in tot['blank_slides'])
         if len(parts) > 1:
             st['report']['plans'] = len(parts) - len(skipped)
             st['report']['plans_skipped'] = skipped[:100]
@@ -142,6 +173,10 @@ def main(job_dir):
             st['state'] = 'done'
             what = f'{tot["slides"]} ảnh đã đóng dấu' if images else f'{tot["slides"]} slide'
             plans = f' · {len(parts) - len(skipped)} file theo plan' if len(parts) > 1 else ''
+            if mark:
+                nb = len(tot['blank_slides'])
+                plans += (f' · {nb} slide có ô «THIẾU ẢNH» ({st["report"]["missing_cells"]} ô)' if nb
+                          else ' · không slide nào thiếu ảnh')
             st['msg'] = f'Xong: {what}{plans} trong {tot["seconds"]:.0f} giây.' + (
                 f' Bỏ qua {len(skipped)} plan không có ảnh hợp lệ.' if skipped else '')
     except Exception as e:
@@ -156,6 +191,40 @@ def main(job_dir):
 def safe_name(label):
     import re
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]+', '_', str(label)).strip(' ._')[:80] or 'Plan'
+
+
+IMG_EXT = ('.jpg', '.jpeg', '.png', '.webp', '.bmp', '.heic')
+
+
+def campaign_dirs(photos_root):
+    """Thư mục CHIẾN DỊCH = thư mục chứa ảnh trực tiếp (vd «Coffee/Rohto - Ms. Mai - 100%»).
+    [(nhãn file, đường dẫn, đường dẫn tương đối)] — nhãn bỏ phần thư mục chung phía trước."""
+    out = []
+    for dirpath, dirs, fs in os.walk(photos_root):
+        dirs.sort(key=str.casefold)
+        if any(f.lower().endswith(IMG_EXT) for f in fs):
+            rel = os.path.relpath(dirpath, photos_root).replace(os.sep, '/')
+            out.append(('' if rel == '.' else rel, dirpath))
+    if not out:
+        return []
+    segs = [r.split('/') if r else [] for r, _ in out]
+    k = 0
+    while all(len(x) > k + 1 for x in segs) and len({x[k] for x in segs}) == 1:
+        k += 1
+    return [('/'.join(x[k:]) or 'Thư mục gốc', d, r) for (r, d), x in zip(out, segs)]
+
+
+def plan_info(rel):
+    """(tỉ lệ % trong tên thư mục chiến dịch | None, [loại màn trong thư mục cha: DP, LCD, GP…])."""
+    import re
+    parts = [x for x in str(rel or '').split('/') if x]
+    if not parts:
+        return None, []
+    m = re.findall(r'(\d{1,3}(?:[.,]\d+)?)\s*%', parts[-1])
+    pct = float(m[-1].replace(',', '.')) if m else None
+    types = sorted({t for seg in parts[:-1] for t in re.findall(r'(?<![A-Z0-9])(DP|LCD|GP|DS|LED)(?![A-Z0-9])',
+                                                                 seg.upper())})
+    return pct, types
 
 
 def split_dirs(photos_root):

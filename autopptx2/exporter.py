@@ -73,6 +73,10 @@ class ExportJob:
     excel_scope_by_code: dict | None = None
     slide_w: float = SLIDE_W_IN
     slide_h: float = SLIDE_H_IN
+    # ô trống theo số màn CỦA LOẠI MÀN NÀY (vd chiến dịch «DP LCD» → {'DP': True, 'LCD': True, 'GP': False…});
+    # None = theo qty_show như cũ
+    pad_qty_show: dict | None = None
+    pad_exact: bool = False           # ô trống báo thiếu: đúng số màn còn thiếu, không lấp cho đủ lưới slide
 
 
 @dataclass
@@ -83,13 +87,15 @@ class ExportReport:
     fuzzy: list = field(default_factory=list)       # (mã ảnh, mã Excel gần đúng)
     unmatched: list = field(default_factory=list)   # mã ảnh không có dòng Excel
     missing_avatars: list = field(default_factory=list)
+    # slide có ô trống «THIẾU ẢNH»: [{code, name, file, slide, blanks}] — slide đếm trong từng file
+    blank_slides: list = field(default_factory=list)
     seconds: float = 0.0
     cancelled: bool = False
 
 
 def estimate(groups, n_per_slide, overview_rows=0, slides_per_file=0,
              by_code=None, merged=None, pad_blank=False, store_index=False,
-             qty_show=None):
+             qty_show=None, pad_qty_show=None):
     """(số nhóm, số slide dự kiến, số file dự kiến)."""
     by_code = by_code or {}
     if merged is None and by_code:
@@ -97,7 +103,7 @@ def estimate(groups, n_per_slide, overview_rows=0, slides_per_file=0,
     slides = 0
     for code, paths in (groups or {}).items():
         row, _, _ = match_row(code, by_code, merged)
-        sq = screen_qty(row, qty_show) if pad_blank else 0
+        sq = screen_qty(row, pad_qty_show if pad_qty_show is not None else qty_show) if pad_blank else 0
         slides += G.slides_for_group(paths, n_per_slide, sq, pad_blank)
     if overview_rows:
         slides += overview_page_count(overview_rows)
@@ -762,6 +768,15 @@ def _place_images(slide, paths, area_cfg, img_ar, temp_dir, fx=None):
                 sh.fill.solid()
                 sh.fill.fore_color.rgb = RGBColor(245, 245, 245)
                 sh.line.color.rgb = RGBColor(210, 210, 210)
+                tf = sh.text_frame
+                tf.text = 'THIẾU ẢNH'
+                tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+                para = tf.paragraphs[0]
+                para.alignment = PP_ALIGN.CENTER
+                run = para.runs[0]
+                run.font.size = Pt(max(9, min(20, int(bh * 9))))
+                run.font.bold = True
+                run.font.color.rgb = RGBColor(200, 60, 60)
             except Exception:
                 pass
             continue
@@ -1168,12 +1183,16 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
     layout_slide = _blank_layout(prs)
     slide_count, part, done = 0, 1, done_start
     part_cap = G.file_part_limit(job.slides_per_file)
+    blanks_here = []                    # slide có ô «THIẾU ẢNH» của file đang dựng
 
     def save_part(last=False):
         nonlocal prs, layout_slide, slide_count, part
         target = out_path if (last and part == 1) else f"{stem}_Part_{part}{ext}"
         prs.save(target)
         rep.files.append(target)
+        for b in blanks_here:
+            rep.blank_slides.append({**b, 'file': os.path.basename(target)})
+        blanks_here.clear()
         log(f'Đã lưu: {target}')
         if job.export_pdf:
             _try_export_pdf(target, log)
@@ -1219,7 +1238,8 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
             rep.unmatched.append(code)
 
         name_val = str(clean(row.get('Name'))).strip() or code
-        sq = screen_qty(row, job.qty_show) if job.pad_blank_slides else 0
+        sq = (screen_qty(row, job.pad_qty_show if job.pad_qty_show is not None else job.qty_show)
+              if job.pad_blank_slides else 0)
         photo_n = len(paths)
         info_rows = build_info_rows(row, photo_n or sq or 1, job.qty_show)
         sibs = [r for r in (job.excel_rows or [])
@@ -1233,7 +1253,7 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
             rep.missing_avatars.append(code)
 
         batches = G.build_slide_batches(
-            paths, job.n_per_slide, sq, job.pad_blank_slides)
+            paths, job.n_per_slide, sq, job.pad_blank_slides, job.pad_exact)
         K = len(batches)
         for k, batch in enumerate(batches, 1):
             if cancel is not None and cancel.is_set():
@@ -1248,6 +1268,10 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
             slide = prs.slides.add_slide(layout_slide)
             slide_count += 1
             rep.slides += 1
+            n_blank = sum(1 for x in batch if not x)
+            if n_blank:
+                blanks_here.append({'code': code, 'name': name_val, 'slide': slide_count, 'blanks': n_blank,
+                                    'photos': photo_n, 'screens': int(sq or 0)})
             if job.bg_image:
                 try:
                     _add_bg(slide, prs, job.bg_image)
@@ -1374,7 +1398,7 @@ def export_pptx(job: ExportJob, progress_cb=None, log_cb=None, cancel=None):
         groups, job.n_per_slide, overview_rows=0,
         slides_per_file=job.slides_per_file, by_code=job.excel_by_code,
         merged=merged, pad_blank=job.pad_blank_slides, store_index=False,
-        qty_show=job.qty_show)
+        qty_show=job.qty_show, pad_qty_show=job.pad_qty_show)
     total_slides = body_slides + extra_pages
 
     stem, ext = os.path.splitext(job.out_path)

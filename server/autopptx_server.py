@@ -1412,6 +1412,26 @@ def _gps_mid(pts):
     return (sorted(p[0] for p in pts)[len(pts) // 2], sorted(p[1] for p in pts)[len(pts) // 2])
 
 
+def _plain(t):
+    t = unicodedata.normalize('NFD', str(t or '')).replace('đ', 'd').replace('Đ', 'D')
+    return re.sub(r'\s+', ' ', ''.join(ch for ch in t if unicodedata.category(ch) != 'Mn').lower()).strip()
+
+
+def _place_check(place, row):
+    """(+1 cùng đường / 0 không rõ / -1 khác tỉnh, mô tả) — địa chỉ ảnh (từ GPS) so với dòng FILE TỔNG."""
+    if not place or not row:
+        return 0, ''
+    pl = _plain(place)
+    city = re.sub(r'^(thanh pho|tp\.?|tinh)\s+', '', _plain(row.get('City')))
+    street = re.sub(r'^[\d/\-a-z]*\d[\d/\-a-z]*\s+', '', _plain(row.get('Address')).split(',')[0]).strip()
+    street = re.sub(r'^(duong|d\.)\s+', '', street)
+    if city and len(city) >= 3 and city not in pl:
+        return -1, f'ảnh chụp ở {place.splitlines()[-1].strip()}, điểm này ở {row.get("City")}'
+    if street and len(street) >= 4 and street in pl:
+        return 1, f'ảnh chụp đúng đường, khớp địa chỉ «{str(row.get("Address") or "").split(",")[0].strip()}»'
+    return 0, ''
+
+
 def suggest_codes(groups, master, merged, missing=(), coords=None, limit=3):
     """Ảnh có mã KHÔNG có trong FILE TỔNG → gợi ý Code_RP đúng.
 
@@ -1455,7 +1475,13 @@ def suggest_codes(groups, master, merged, missing=(), coords=None, limit=3):
         for nc in difflib.get_close_matches(nb, norms, n=5, cutoff=0.75):
             put(by_norm[nc], round(difflib.SequenceMatcher(None, nb, nc).ratio(), 2), 'tên gần giống')
         here = _gps_mid([coords.get(r) for r in rels])
+        place = None
         if here:
+            try:                          # địa chỉ chỗ chụp (đã tra sẵn khi đọc link; không gọi mạng ở đây)
+                from autopptx2 import effects as E
+                place = E.place_name_from_coords(here[0], here[1], allow_net=False)
+            except Exception:
+                place = None
             for c, pos in ref.items():
                 dm = _gps_m(here, pos)
                 if dm <= 150 and c not in cand:
@@ -1478,10 +1504,20 @@ def suggest_codes(groups, master, merged, missing=(), coords=None, limit=3):
             if c in missing:
                 it['list_missing'] = True
                 score += 0.05
+            ok, why_place = _place_check(place, row)
+            if ok < 0:                    # ảnh chụp ở tỉnh khác → không phải điểm này
+                continue
+            if ok > 0:
+                score += 0.08
+                it['place_match'] = why_place
+            it['score'] = round(score, 2)
             sug.append((score, it))
         sug.sort(key=lambda x: -x[0])
-        out.append({'code': code, 'photos': len(rels), 'examples': list(rels)[:3],
-                    'suggestions': [it for _, it in sug[:limit]]})
+        item = {'code': code, 'photos': len(rels), 'examples': list(rels)[:3],
+                'suggestions': [it for _, it in sug[:limit]]}
+        if place:
+            item['photo_place'] = ', '.join(x.strip() for x in place.splitlines() if x.strip())
+        out.append(item)
     return out
 
 
@@ -1639,6 +1675,26 @@ def filter_entries_by_codes(con, uid, entries, codes):
     return keep
 
 
+def mark_missing_add(con, jid, uid, rels, codes):
+    """Ô trống báo thiếu + list: với mỗi thư mục chiến dịch 100%, các điểm trong list (cùng kênh, chuỗi, loại màn)
+    chưa có ảnh → ghi vào job.json để render_job thêm slide toàn ô «THIẾU ẢNH»."""
+    jp = os.path.join(job_dir(jid), 'job.json')
+    with open(jp, encoding='utf-8') as f:
+        spec = json.load(f)
+    if not spec.get('mark_missing') or not uid:
+        return
+    row_x = Handler.excel_for(con, uid)
+    if not row_x:
+        return
+    from autopptx2.datasource import build_merged_groups
+    src = sources_cached(con, row_x)
+    master = src.excel.by_code(None)
+    plans = plan_checks(rels, [{'Code_RP': c} for c in codes], master, build_merged_groups(master)) or []
+    add = {p['folder']: p['missing_codes'] for p in plans if (p.get('percent') or 0) >= 100 and p.get('missing_codes')}
+    spec['mark_missing_add'] = add
+    atomic_write(jp, json.dumps(spec, ensure_ascii=False).encode('utf-8'))
+
+
 def link_import(jid, links, start, codes=None, folders=None, fixes=None):
     """Chạy nền: đọc thư mục chia sẻ → tải ảnh vào job → (tuỳ chọn) đưa vào hàng đợi xuất."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1684,6 +1740,10 @@ def link_import(jid, links, start, codes=None, folders=None, fixes=None):
             entries = filter_entries_by_codes(con, r0['user_id'] if r0 else None, entries, codes)
             if not entries:
                 return fail('Không có ảnh nào thuộc các mã đã chọn trong link.')
+            try:
+                mark_missing_add(con, jid, r0['user_id'] if r0 else None, [e['rel'] for e in entries], codes)
+            except Exception as x:          # không chặn việc xuất
+                print('mark_missing_add', type(x).__name__, x, file=sys.stderr)
         known = sum(e.get('size') or 0 for e in entries)
         if known > JOB_MAX_GB * 1024 ** 3:
             return fail(f'Ảnh trong link quá {JOB_MAX_GB:g} GB — chia nhỏ báo cáo.')
@@ -2049,12 +2109,6 @@ OAUTH_TOKEN_DAYS = 90
 OAUTH_PARAMS = ('response_type', 'client_id', 'redirect_uri', 'state', 'code_challenge',
                 'code_challenge_method', 'scope', 'resource')
 MCP_VERSIONS = ('2025-06-18', '2025-03-26', '2024-11-05')
-# Icon máy chủ MCP nhúng thẳng (data URI) — ChatGPT/Claude hiện logo không cần tải từ ngoài.
-try:
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static', 'mcp-icon-96.png'), 'rb') as _f:
-        MCP_ICON_DATA = 'data:image/png;base64,' + base64.b64encode(_f.read()).decode('ascii')
-except OSError:
-    MCP_ICON_DATA = ''
 _LOOP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _dl_key = None
 
@@ -2112,6 +2166,8 @@ REMOTE_MCP_INSTRUCTIONS = (
     'wrong_codes) — hỏi người dùng rồi xuất với code_fixes để ảnh vào đúng slide. '
     'Ảnh thường chia thư mục theo chiến dịch, tên có tỉ lệ chụp nghiệm thu («… - 100%», «… - 10%»): ĐỌC TÊN THƯ MỤC — '
     '100% thì mọi điểm phải có ảnh, 10% / 30% chỉ chụp mẫu nên không báo từng điểm thiếu (xem plans trong kết quả). '
+    'Người dùng muốn NHÌN SLIDE LÀ THẤY CHỖ THIẾU: xuất với mark_missing=true (+ codes = list): mỗi chiến dịch 1 file, '
+    'chiến dịch 100% có ô «THIẾU ẢNH»; xong báo missing_slides (file, slide số mấy, điểm, thiếu mấy màn). '
     'Nhiều link (vd mỗi khu vực một link): truyền links=[…] để gộp. Link có nhiều plan / thư mục con: '
     'autopptx_check_link trả folders — hỏi xuất chung, mỗi plan một file (split_by_folder) hay chỉ vài plan (folders). '
     'XÁC NHẬN MỘT LẦN: trước lần xuất ĐẦU TIÊN trong cuộc trò chuyện, gọi autopptx_get_default + '
@@ -2180,6 +2236,10 @@ REMOTE_TOOLS = [
         folders={'type': 'array', 'items': {'type': 'string'},
                  'description': 'Chỉ lấy các thư mục con / plan này (tên trong folders của autopptx_check_link)'},
         split_by_folder=_B('true = MỖI PLAN / thư mục con MỘT FILE PPTX riêng (trong cùng một lần xuất)'),
+        mark_missing=_B('Ô TRỐNG BÁO THIẾU: mỗi thư mục chiến dịch một file; chiến dịch «… - 100%» chèn ô «THIẾU ẢNH» '
+                        'cho đủ số màn (đúng loại màn DP / LCD / GP của thư mục), điểm trong list (codes) chưa có ảnh '
+                        'thì có slide toàn ô trống; chiến dịch 10% / 30% không chèn. Xong trả missing_slides (file, '
+                        'số slide). Dùng khi người dùng muốn nhìn slide là thấy chỗ thiếu.'),
         code_fixes=_T('Ảnh đặt SAI Code_RP → gắn vào đúng điểm khi xuất, JSON {"MÃ_SAI": "MÃ_ĐÚNG"} (vd '
                       '{"HLBAUCA": "HLBAUCAT"}). CHỈ dùng gợi ý trong code_suggestions / wrong_codes mà người dùng '
                       'đã đồng ý.'),
@@ -3480,6 +3540,7 @@ class Handler(BaseHTTPRequestHandler):
                 'out_name': safe + '.pptx', 'excel_name': row['file_name'], 'user': u['email'],
                 'output': 'images' if str(d.get('output') or '').lower() in ('images', 'image', 'anh', 'ảnh') else 'pptx',
                 'split_by_folder': bool(d.get('split_by_folder')),
+                'mark_missing': bool(d.get('mark_missing') or preset['opts'].get('mark_missing')),
                 'row_overrides': row_overrides}
         with open(os.path.join(jd, 'job.json'), 'w', encoding='utf-8') as f:
             json.dump(spec, f, ensure_ascii=False)
@@ -4185,8 +4246,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({
                 'resource': base + '/mcp', 'authorization_servers': [base],
                 'bearer_methods_supported': ['header'], 'scopes_supported': [OAUTH_SCOPE],
-                'resource_name': 'AutoPPTX', 'resource_documentation': base + '/api/agent',
-                'logo_uri': base + '/static/mcp-icon.png'})
+                'resource_name': 'AutoPPTX', 'resource_documentation': base + '/api/agent'})
         if kind in ('oauth-authorization-server', 'openid-configuration'):
             return self.send_json({
                 'issuer': base,
@@ -4488,12 +4548,7 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             ver = params.get('protocolVersion')
             return ok({'protocolVersion': ver if ver in MCP_VERSIONS else MCP_VERSIONS[0],
                        'capabilities': {'tools': {'listChanged': False}},
-                       'serverInfo': {'name': 'autopptx', 'title': 'AutoPPTX', 'version': '1.1.0',
-                                      'websiteUrl': self.public_base() + '/',
-                                      'icons': ([{'src': MCP_ICON_DATA, 'mimeType': 'image/png', 'sizes': ['96x96']}]
-                                                if MCP_ICON_DATA else [])
-                                               + [{'src': self.public_base() + '/static/mcp-icon.png',
-                                                   'mimeType': 'image/png', 'sizes': ['256x256']}]},
+                       'serverInfo': {'name': 'autopptx', 'title': 'AutoPPTX', 'version': '1.1.0'},
                        'instructions': REMOTE_MCP_INSTRUCTIONS})
         if method == 'ping':
             return ok({})
@@ -4647,7 +4702,9 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                         out['code_suggestions'] = sug[:50]
                         out['hint'] = ('Mã trong codes_not_in_file_tong KHÔNG có trong FILE TỔNG — thường do đặt sai tên '
                                        'ảnh. code_suggestions gợi ý mã đúng (why: gõ thiếu / dư chữ, tên gần giống, gần '
-                                       'vị trí GPS). Hỏi người dùng xác nhận từng mã, rồi khi xuất truyền code_fixes '
+                                       'vị trí GPS; place_match = ảnh chụp đúng đường của điểm; điểm khác tỉnh với nơi '
+                                       'chụp đã bị loại; photo_place = nơi chụp). Nêu bằng chứng (nơi chụp ↔ địa chỉ '
+                                       'điểm) khi hỏi người dùng xác nhận từng mã, rồi khi xuất truyền code_fixes '
                                        '{"MÃ_SAI": "MÃ_ĐÚNG"} để ảnh vào đúng slide của điểm. Không có gợi ý thì ảnh ra '
                                        'slide riêng thiếu thông tin.')
             except ApiError:
@@ -4770,7 +4827,8 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                 'status=missing → báo plan đó thiếu mẫu (có / cần). status=unknown_percent (tên không ghi %) → hỏi '
                 'người dùng tỉ lệ của plan. status=no_list_points → plan chạy ở điểm ngoài list (chuỗi khác) — nhắc '
                 'nhẹ. Báo ngắn gọn: bao nhiêu plan đủ / thiếu, liệt kê plan thiếu kèm điểm thiếu của plan 100%; '
-                'thêm mã không có trong FILE TỔNG. Rồi hỏi có muốn xuất báo cáo không.')
+                'thêm mã không có trong FILE TỔNG. Rồi hỏi có muốn xuất báo cáo không — gợi ý xuất mark_missing=true '
+                '(kèm codes) để slide điểm thiếu có ô «THIẾU ẢNH» và biết slide số mấy còn thiếu.')
             d.pop('next', None)
             if calls:
                 d['next'] = {'tool': 'autopptx_view_photos', 'calls': calls[:20]}
@@ -4801,6 +4859,7 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                 ov.setdefault('fx', {})[k] = bool(a[src])
         body = {'title': str(a.get('title') or 'Report')[:120], 'use_default': True,
                 'split_by_folder': bool(a.get('split_by_folder')),
+                'mark_missing': bool(a.get('mark_missing')),
                 'output': 'images' if str(a.get('output') or '').lower() in ('images', 'image', 'anh', 'ảnh') else 'pptx'}
         for k in ('preset_id', 'background'):
             if a.get(k):
@@ -4872,6 +4931,13 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         for k in ('unmatched', 'missing_avatars'):
             if rep.get(k):
                 out[k] = rep[k][:100]
+        if 'missing_slides' in rep:
+            ms = rep['missing_slides']
+            out['missing_slides'] = [{k: b.get(k) for k in ('file', 'slide', 'code', 'name', 'blanks', 'photos', 'screens')}
+                                     for b in ms[:150]]
+            out['missing_note'] = (f'{len(ms)} slide có ô «THIẾU ẢNH» ({rep.get("missing_cells", 0)} ô) — báo người dùng '
+                                   'theo từng file: slide số mấy, điểm nào, thiếu mấy màn.' if ms else
+                                   'Không slide nào thiếu ảnh ở các chiến dịch 100%.')
         return out
 
     def mt_job_status(self, a):

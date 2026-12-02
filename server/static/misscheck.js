@@ -27,6 +27,7 @@
       <label class="c"><input type="radio" name="mSrc" value="codes" ${srcMode === 'codes' ? 'checked' : ''}> Dán danh sách mã (Code_RP)</label>
       <textarea id="mCodes" class="inp" rows="4" placeholder="Mỗi mã một dòng, hoặc cách nhau bằng dấu phẩy" style="${srcMode === 'codes' ? '' : 'display:none'};resize:vertical"></textarea>
       <div class="tiny muted">Số ảnh cần mỗi điểm = số màn theo FILE TỔNG. Chỉ gửi tên ảnh lên máy chủ, ảnh vẫn ở máy bạn.</div>
+      <label class="c" style="margin-top:2px"><input type="checkbox" id="mMark" ${S.opts.mark_missing ? 'checked' : ''}> Khi xuất PPTX: chèn ô «THIẾU ẢNH» cho đủ số màn ở chiến dịch 100% — mỗi thư mục chiến dịch một file, xuất xong báo slide số mấy còn thiếu</label>
       <div id="mOut" style="display:flex;flex-direction:column;gap:8px"></div></div>`;
   }
 
@@ -89,9 +90,9 @@
     return `<h3 style="margin:8px 0 0;font-size:13px" class="warn">Ảnh sai Code_RP (${list.length} mã) — gợi ý mã đúng</h3>
       <div class="tiny muted">Mã trên ảnh không có trong FILE TỔNG nên sẽ ra slide trống thông tin. Bấm «Đổi thành …» để gắn ảnh vào đúng điểm (chỉ đổi tên trong lần xuất này, file trên máy giữ nguyên).</div>
       ${list.map(w => `<div style="display:flex;flex-direction:column;gap:4px;padding:8px;background:var(--input, var(--surface-2));border-radius:9px">
-        <div class="small"><b>${esc(w.code)}</b> · ${w.photos} ảnh${(w.examples || []).length ? ` · <span class="tiny muted">${esc(w.examples[0].split('/').pop())}</span>` : ''}</div>
+        <div class="small"><b>${esc(w.code)}</b> · ${w.photos} ảnh${(w.examples || []).length ? ` · <span class="tiny muted">${esc(w.examples[0].split('/').pop())}</span>` : ''}${w.photo_place ? `<div class="tiny muted">Ảnh chụp tại: ${esc(w.photo_place)}</div>` : ''}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">${(w.photo_files || w.examples || []).slice(0, 3).map(tile).join('')}</div>
-        ${(w.suggestions || []).length ? `<div style="display:flex;gap:6px;flex-wrap:wrap">${w.suggestions.map(g => `<button class="btn sm" data-fix="${esc(w.code)}" data-to="${esc(g.code)}" title="${esc(g.name || '')}">Đổi thành ${esc(g.code)}<span class="tiny muted" style="margin-left:4px">${esc(g.why)}${g.list_missing ? ' · điểm đang thiếu ảnh' : ''}${g.gps_m != null ? ` · cách ${g.gps_m} m` : ''}</span></button>`).join('')}</div>` : '<div class="tiny muted">Không tìm được mã gần giống — sửa tên ảnh hoặc thêm điểm vào FILE TỔNG.</div>'}
+        ${(w.suggestions || []).length ? `<div style="display:flex;gap:6px;flex-wrap:wrap">${w.suggestions.map(g => `<button class="btn sm" data-fix="${esc(w.code)}" data-to="${esc(g.code)}" title="${esc(g.name || '')}">Đổi thành ${esc(g.code)}<span class="tiny muted" style="margin-left:4px">${esc(g.why)}${g.list_missing ? ' · điểm đang thiếu ảnh' : ''}${g.gps_m != null ? ` · cách ${g.gps_m} m` : ''}${g.place_match ? ' · ' + esc(g.place_match) : ''}</span></button>`).join('')}</div>` : '<div class="tiny muted">Không tìm được mã gần giống — sửa tên ảnh hoặc thêm điểm vào FILE TỔNG.</div>'}
       </div>`).join('')}`;
   }
 
@@ -158,6 +159,8 @@
     modal('Kiểm tra thiếu ảnh', formHtml(), [['Tải CSV điểm thiếu', 'btn', () => { if (last) csv(last); else toast('Bấm «Kiểm tra» trước.'); return false; }], ['Đóng', 'btn', null], ['Kiểm tra', 'btn pri', () => { run(); return false; }]],
       {width: 820, onOpen: o => {
         ov = o;
+        ov.querySelector('#mMark').onchange = e => { S.opts.mark_missing = e.target.checked; if (window.saveDraft) saveDraft();
+          toast(e.target.checked ? 'Lần xuất PPTX tới: mỗi chiến dịch một file, chiến dịch 100% có ô «THIẾU ẢNH».' : 'Đã tắt ô «THIẾU ẢNH» khi xuất.'); };
         ov.querySelectorAll('[name=mSrc]').forEach(r => r.onchange = () => {
           const m = ov.querySelector('[name=mSrc]:checked').value;
           ov.querySelector('#mFile').style.display = m === 'file' ? '' : 'none';

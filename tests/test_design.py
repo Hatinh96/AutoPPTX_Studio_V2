@@ -718,6 +718,12 @@ class DesignServerTest(T.RemoteMcpTest):
         s2 = self.S.suggest_codes({'DHLAODONGXAHOICS2': ['a.jpg']}, m2, build_merged_groups(m2))[0]['suggestions']
         self.assertEqual([x['code'] for x in s2], ['DAIHOCLAODONGXAHOICS2', 'DHLAODONGXAHOI'])
         self.assertIn('cùng đuôi CS2', s2[0]['why'])
+        # GPS ảnh → địa chỉ: điểm khác tỉnh bị loại, cùng đường thì ghi bằng chứng (thật: Tô Ký, Q12 HCM)
+        place = 'Đường Tô Ký\nKhu phố 15\nPhường Trung Mỹ Tây\nThành phố Hồ Chí Minh'
+        self.assertEqual(self.S._place_check(place, {'City': 'Hà Nội', 'Address': '43 Trần Duy Hưng'})[0], -1)
+        ok, why = self.S._place_check(place, {'City': 'Hồ Chí Minh', 'Address': '1018 Tô Ký'})
+        self.assertEqual((ok, why), (1, 'ảnh chụp đúng đường, khớp địa chỉ «1018 Tô Ký»'))
+        self.assertEqual(self.S._place_check(place, {'City': 'TP. Hồ Chí Minh', 'Address': 'Lô 1, KDC'})[0], 0)
         # đổi mã khi xuất
         es, n = self.S.apply_code_fixes([{'rel': 'W48/a/HLBAUCA (1).jpg'}, {'rel': 'W48/a/HLBAUCA_2.jpg'},
                                          {'rel': 'W48/a/HLBAUCAT (3).jpg'}], {'hlbauca': 'HLBAUCAT'})
@@ -747,6 +753,76 @@ class DesignServerTest(T.RemoteMcpTest):
             err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
         self.assertEqual(out['state'], 'done', out)
         self.assertNotIn('KHONGCO', json.dumps(out, ensure_ascii=False))
+
+    def test_mark_missing_blank_cells(self):
+        """Ô trống báo thiếu: mỗi chiến dịch 1 file; 100% chèn ô «THIẾU ẢNH» đúng loại màn (DP LCD), điểm trong list
+        chưa có ảnh → slide toàn ô trống; 10% không chèn; AI nhận file + số slide có ô trống."""
+        from openpyxl import Workbook
+        from pptx import Presentation
+        wb = Workbook()
+        ws = wb.active
+        ws.append(['STT', 'Code_RP', 'Name', 'District', 'City', 'Channel', 'LCD', 'GP'])
+        for i, (c, lcd, gp) in enumerate([('LNK01', 2, 5), ('LNK02', 3, 0), ('LNK05', 1, 0)], 1):
+            ws.append([i, c, f'Điểm {c}', 'Quận 1', 'Hồ Chí Minh', 'Fastfood', lcd, gp])
+        b = io.BytesIO()
+        wb.save(b)
+        con = self.S.db()
+        con.execute('INSERT INTO users (email, name, role, pass_hash, must_change, created_at) VALUES (?,?,?,?,0,?)',
+                    ('blank@x.vn', 'blank', 'user', self.S.hash_password('blankpass1'), self.S.now_iso()))
+        con.commit()
+        uid = con.execute("SELECT id FROM users WHERE email='blank@x.vn'").fetchone()[0]
+        con.close()
+        st, d = self.req('PUT', f'/api/excel?target={uid}', self.admin, b.getvalue(),
+                         {'X-File-Name': urllib.parse.quote('Tong.xlsx')})
+        self.assertEqual(st, 200, d)
+        from test_store_server import make_jpeg
+        W = 'W48/Fastfood/'
+        photos = {W + 'LCD/Rohto - Ms. Mai - 100%/LNK01 (1).jpg': make_jpeg(320, 240, (200, 0, 0)),
+                  W + 'LCD/Rohto - Ms. Mai - 100%/LNK02 (1).jpg': make_jpeg(320, 240, (0, 200, 0)),
+                  W + 'LCD/Edutalk - 10%/LNK01 (2).jpg': make_jpeg(320, 240, (0, 0, 200))}
+        lf = sys.modules['linkfetch']
+        old = lf.list_photos
+
+        def fake(link, workdir=None):
+            if 'blankcells' in link:
+                return 'gdrive', [{'rel': r, 'size': len(x), 'data': x} for r, x in photos.items()]
+            return old(link, workdir)
+
+        lf.list_photos = fake
+        try:
+            reg, P, verifier = self.oauth_connect('blank@x.vn', 'blankpass1')
+            st, _, h = self.req('POST', '/oauth/authorize', body={**P, 'email': 'blank@x.vn', 'password': 'blankpass1',
+                                                                   'action': 'allow'}, form=True, raw=True)
+            code = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(h['Location']).query))['code']
+            st, tok = self.req('POST', '/oauth/token', body={
+                'grant_type': 'authorization_code', 'code': code, 'client_id': reg['client_id'],
+                'redirect_uri': 'https://gemini.example/cb', 'code_verifier': verifier}, form=True)
+            at = tok['access_token']
+            err, out = self.tool(at, 'autopptx_export_from_link', {
+                'link': 'https://drive.google.com/drive/folders/blankcells', 'title': 'Thiếu W48',
+                'mark_missing': True, 'codes': ['LNK01', 'LNK02', 'LNK05']})
+            self.assertFalse(err, out)
+            t0 = time.time()
+            while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+                err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+        finally:
+            lf.list_photos = old
+        self.assertEqual(out['state'], 'done', out)
+        pptx = sorted(f['name'] for f in out['files'] if f['name'].endswith('.pptx'))
+        self.assertEqual(pptx, ['Thiếu W48 - Edutalk - 10%.pptx', 'Thiếu W48 - Rohto - Ms. Mai - 100%.pptx'])
+        ms = {x['code']: x for x in out['missing_slides']}
+        self.assertEqual(set(ms), {'LNK01', 'LNK02', 'LNK05'})               # chỉ chiến dịch 100%
+        self.assertEqual((ms['LNK01']['blanks'], ms['LNK01']['screens']), (1, 2))   # LCD 2 (không tính 5 GP)
+        self.assertEqual((ms['LNK02']['blanks'], ms['LNK05']['blanks'], ms['LNK05']['photos']), (2, 1, 0))
+        self.assertTrue(all(x['file'] == 'Thiếu W48 - Rohto - Ms. Mai - 100%.pptx' for x in ms.values()))
+        self.assertIn('THIẾU ẢNH', out['missing_note'])
+        # mở file: đúng số ô «THIẾU ẢNH» trên đúng slide
+        prs = Presentation(os.path.join(self.S.job_dir(out['job_id']), 'out', 'Thiếu W48 - Rohto - Ms. Mai - 100%.pptx'))
+        cnt = {i: sum(1 for sh in sl.shapes if sh.has_text_frame and sh.text_frame.text == 'THIẾU ẢNH')
+               for i, sl in enumerate(prs.slides, 1)}
+        self.assertEqual(sum(cnt.values()), 4)
+        for x in ms.values():
+            self.assertEqual(cnt[x['slide']], x['blanks'], (x, cnt))
 
     def test_view_photos_all_and_offset(self):
         """AI xem tới 24 ảnh mỗi mã; còn ảnh thì có next (offset) để xem tiếp — không kết luận khi chưa xem hết."""
