@@ -41,6 +41,8 @@
     if ((r.channels || []).length > 1) {
       h += `<table class="tbl small" style="width:100%;border-collapse:collapse"><tr style="text-align:left"><th>Kênh</th><th>Điểm</th><th>Đủ</th><th>Thiếu</th><th>Ảnh cần / có</th></tr>${r.channels.map(c => `<tr><td>${esc(c.channel)}</td><td>${c.sites}</td><td class="ok">${c.ok_sites}</td><td class="${c.missing_sites ? 'warn' : ''}">${c.missing_sites}</td><td>${c.required} / ${c.photos}</td></tr>`).join('')}</table>`;
     }
+    const dc = r.date_check;
+    if (dc && dc.off_count) h += `<div class="small warn" style="margin-top:4px">⚠️ ${dc.off_count} ảnh chụp lệch đợt chụp chính từ 5 ngày trở lên — có thể lẫn ảnh tuần cũ (hoặc máy sai giờ), KHÔNG tính vào số điểm có ảnh: ${dc.off_photos.slice(0, 8).map(o => `${esc(o.code || o.rel.split('/').pop())} (${esc(o.date)})`).join(', ')}${dc.off_count > 8 ? '…' : ''}</div>`;
     if ((r.plans || []).length) h += plansHtml(r.plans);
     if ((r.plans || []).length && miss.length) h += '<div class="tiny muted" style="margin-top:4px">Bên dưới: cộng ảnh của mọi chiến dịch rồi so với tổng số màn — chỉ để tham khảo, đánh giá chính theo bảng chiến dịch ở trên.</div>';
     if (miss.length) {
@@ -50,11 +52,13 @@
         ${some.map(x => `<div style="display:flex;flex-direction:column;gap:6px;padding:8px;background:var(--input, var(--surface-2));border-radius:9px">
           <div class="small" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>${esc(x.code)}</b>${x.name ? ' · ' + esc(x.name) : ''}${x.district ? ' · ' + esc(x.district) : ''} · <span class="warn">cần ${x.required}, có ${x.photos} ảnh</span>
             <span style="margin-left:auto;display:flex;gap:4px">${(x.photo_codes || []).length ? `<button class="btn sm" data-go="${esc(x.photo_codes[0])}">Xem điểm</button>` : ''}<button class="btn sm" data-okm="${esc(x.code)}">Đủ rồi</button></span></div>
+          ${(x.maybe_wrong_named_photos || []).length ? `<div class="tiny warn">Có thể ảnh đã chụp nhưng đặt sai tên: ${x.maybe_wrong_named_photos.map(esc).join(', ')}</div>` : ''}
           <div style="display:flex;gap:6px;flex-wrap:wrap">${(x.photo_files || []).map(tile).join('')}</div></div>`).join('')}`;
       if (zero.length) h += `<h3 style="margin:6px 0 0;font-size:13px" class="warn">Chưa có ảnh nào (${zero.length} điểm)</h3>
-        <div class="small" style="max-height:220px;overflow:auto;display:flex;flex-direction:column;gap:2px">${zero.map(x => `<div><b>${esc(x.code)}</b>${x.name ? ' · ' + esc(x.name) : ''}${x.district ? ' · ' + esc(x.district) : ''}${x.channel ? ' · ' + esc(x.channel) : ''} · cần ${x.required}</div>`).join('')}</div>`;
+        <div class="small" style="max-height:220px;overflow:auto;display:flex;flex-direction:column;gap:2px">${zero.map(x => `<div><b>${esc(x.code)}</b>${x.name ? ' · ' + esc(x.name) : ''}${x.district ? ' · ' + esc(x.district) : ''}${x.channel ? ' · ' + esc(x.channel) : ''} · cần ${x.required}${(x.maybe_wrong_named_photos || []).length ? ` · <span class="warn">có thể là ảnh «${x.maybe_wrong_named_photos.map(esc).join(', ')}» đặt sai tên</span>` : ''}</div>`).join('')}</div>`;
     } else h += `<div class="small ok">Mọi điểm ${(r.not_in_file_tong || []).length ? 'có trong FILE TỔNG' : 'trong list'} đều đủ ảnh.</div>`;
     if (marked) h += `<div class="tiny muted">${marked} điểm bạn đã đánh dấu «Đủ rồi» (1 ảnh chụp nhiều màn). <button class="btn sm link" data-unmark>Bỏ đánh dấu</button></div>`;
+    if ((r.wrong_codes || []).length) h += wrongHtml(r.wrong_codes);
     if ((r.not_in_file_tong || []).length) h += `<h3 style="margin:6px 0 0;font-size:13px">Mã trong list không có trong FILE TỔNG (${r.not_in_file_tong.length}) — có thể sai mã</h3><div class="small">${r.not_in_file_tong.map(x => esc(x.code)).join(', ')}</div>`;
     if ((r.extra_photo_codes || []).length) h += `<h3 style="margin:6px 0 0;font-size:13px">Có ảnh nhưng không nằm trong list (${r.extra_photo_codes_count})</h3><div class="small">${r.extra_photo_codes.map(x => `${esc(x.code)} (${x.photos} ảnh${x.in_file_tong ? '' : ', không có trong FILE TỔNG'})`).join(', ')}</div>`;
     if (r.truncated) h += '<div class="tiny muted">Danh sách dài — chỉ hiện 300 dòng đầu mỗi mục; tải CSV để xem hết điểm thiếu.</div>';
@@ -72,10 +76,40 @@
       <div style="max-height:300px;overflow:auto"><table class="tbl small" style="width:100%;border-collapse:collapse"><tr style="text-align:left"><th>Chiến dịch</th><th>Tỉ lệ</th><th>Màn</th><th>Điểm có ảnh / cần</th><th></th></tr>
       ${plans.map(p => { const [cls, lab] = ST[p.status] || ['', p.status];
         const extra = (p.missing_codes || []).length ? `<div class="tiny warn">Chưa có ảnh: ${p.missing_codes.map(esc).join(', ')}</div>` : '';
+        const olds = (p.old_photos || []).length ? `<div class="tiny warn">Ảnh tuần cũ, không tính: ${p.old_photos.map(o => `${esc(o.code)} ${esc(o.date)}`).join(', ')}${(p.only_old_photo_codes || []).length ? ` → ${p.only_old_photo_codes.map(esc).join(', ')} coi như chưa chụp tuần này` : ''}</div>` : '';
         const few = (p.fewer_photos_than_screens || []).length ? `<div class="tiny muted">Ít ảnh hơn số màn (xem 1 ảnh có chụp nhiều màn không): ${p.fewer_photos_than_screens.map(x => `${esc(x.code)} ${x.photos}/${x.screens}`).join(', ')}</div>` : '';
         const got = p.percent >= 100 ? p.list_points_with_photos : p.points_with_photos;
-        return `<tr><td title="${esc(p.folder)}">${short(p)}${extra}${few}</td><td>${p.percent == null ? '?' : p.percent + '%'}</td><td>${esc(p.screen_type || '')}</td><td>${p.need_points ? `${got} / ${p.need_points}` : p.points_with_photos}</td><td class="${cls}">${lab}</td></tr>`; }).join('')}
+        return `<tr><td title="${esc(p.folder)}">${short(p)}${extra}${olds}${few}</td><td>${p.percent == null ? '?' : p.percent + '%'}</td><td>${esc(p.screen_type || '')}</td><td>${p.need_points ? `${got} / ${p.need_points}` : p.points_with_photos}</td><td class="${cls}">${lab}</td></tr>`; }).join('')}
       </table></div>`;
+  }
+
+  // Ảnh có mã không có trong FILE TỔNG (đặt sai Code_RP) → gợi ý mã đúng; bấm «Đổi thành …» đổi tên ảnh trên máy
+  // (chỉ trong lần xuất này, file gốc không đổi) để ảnh vào đúng slide của điểm.
+  function wrongHtml(list) {
+    return `<h3 style="margin:8px 0 0;font-size:13px" class="warn">Ảnh sai Code_RP (${list.length} mã) — gợi ý mã đúng</h3>
+      <div class="tiny muted">Mã trên ảnh không có trong FILE TỔNG nên sẽ ra slide trống thông tin. Bấm «Đổi thành …» để gắn ảnh vào đúng điểm (chỉ đổi tên trong lần xuất này, file trên máy giữ nguyên).</div>
+      ${list.map(w => `<div style="display:flex;flex-direction:column;gap:4px;padding:8px;background:var(--input, var(--surface-2));border-radius:9px">
+        <div class="small"><b>${esc(w.code)}</b> · ${w.photos} ảnh${(w.examples || []).length ? ` · <span class="tiny muted">${esc(w.examples[0].split('/').pop())}</span>` : ''}</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">${(w.photo_files || w.examples || []).slice(0, 3).map(tile).join('')}</div>
+        ${(w.suggestions || []).length ? `<div style="display:flex;gap:6px;flex-wrap:wrap">${w.suggestions.map(g => `<button class="btn sm" data-fix="${esc(w.code)}" data-to="${esc(g.code)}" title="${esc(g.name || '')}">Đổi thành ${esc(g.code)}<span class="tiny muted" style="margin-left:4px">${esc(g.why)}${g.list_missing ? ' · điểm đang thiếu ảnh' : ''}${g.gps_m != null ? ` · cách ${g.gps_m} m` : ''}</span></button>`).join('')}</div>` : '<div class="tiny muted">Không tìm được mã gần giống — sửa tên ảnh hoặc thêm điểm vào FILE TỔNG.</div>'}
+      </div>`).join('')}`;
+  }
+
+  function renameCode(bad, good) {
+    const B = bad.toUpperCase(), moved = [];
+    for (const rel of [...S.files.keys()]) {
+      const i = rel.lastIndexOf('/'), dir = rel.slice(0, i + 1), base = rel.slice(i + 1);
+      if (!base.toUpperCase().startsWith(B) || /[A-Z0-9]/i.test(base.charAt(bad.length))) continue;
+      let nrel = dir + good + base.slice(bad.length), k = 2;
+      while (S.files.has(nrel)) nrel = dir + good + base.slice(bad.length).replace(/(\.[^.]+)$/, ` (${k++})$1`);
+      moved.push([rel, nrel]);
+    }
+    for (const [a, b] of moved) {
+      S.files.set(b, S.files.get(a)); S.files.delete(a);
+      if (S.thumbs && S.thumbs.has(a)) { S.thumbs.set(b, S.thumbs.get(a)); S.thumbs.delete(a); }
+      for (const f of S.folders) for (const it of f.items) if (it.rel === a) it.rel = b;
+    }
+    return moved.length;
   }
 
   function csv(r) {
@@ -105,6 +139,14 @@
         body.codes = codes;
       }
       out.innerHTML = '<div class="small muted">Đang so…</div>';
+      if (window.exifDateOf) {        // ngày chụp trong ảnh → máy chủ trừ ảnh lẫn tuần cũ khỏi số điểm có ảnh
+        const rels = [...S.files.keys()].filter(r => /\.jpe?g$/i.test(r)), dates = {};
+        let i = 0, done = 0;
+        const work = async () => { while (i < rels.length) { const r = rels[i++]; const dt = await window.exifDateOf(S.files.get(r)); if (dt) dates[r] = dt;
+          if (++done % 25 === 0) out.innerHTML = `<div class="small muted">Đang đọc ngày chụp ${done}/${rels.length}…</div>`; } };
+        await Promise.all([work(), work(), work(), work(), work(), work()]);
+        body.dates = dates;
+      }
       try {
         last = await api('/compare/list', {method: 'POST', json: body});
         okMarks = new Set();
@@ -123,6 +165,13 @@
         });
         ov.querySelector('#mOut').addEventListener('click', e => {
           const ok = e.target.closest('[data-okm]'), go = e.target.closest('[data-go]'), un = e.target.closest('[data-unmark]');
+          const fix = e.target.closest('[data-fix]');
+          if (fix) {
+            const n = renameCode(fix.dataset.fix, fix.dataset.to);
+            toast(n ? `Đã đổi ${n} ảnh ${fix.dataset.fix} → ${fix.dataset.to} (chỉ trong lần xuất này).` : 'Không tìm thấy ảnh để đổi.');
+            if (n) { reanalyze(); run(); }
+            return;
+          }
           if (ok) { okMarks.add(ok.dataset.okm); ov.querySelector('#mOut').innerHTML = resultHtml(last); }
           if (un) { okMarks = new Set(); ov.querySelector('#mOut').innerHTML = resultHtml(last); }
           if (go) {

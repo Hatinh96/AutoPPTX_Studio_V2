@@ -1016,8 +1016,13 @@ def date_outliers(dt_of, code_of=None, gap_days=OFF_WEEK_DAYS):
                 codes[code_of.get(r) or '?'] = codes.get(code_of.get(r) or '?', 0) + 1
             g['off_codes'] = codes
         out.append(g)
+    off_all = {}
+    for items in batches.values():          # đủ danh sách (off_photos chỉ hiện 60 tấm mỗi đợt)
+        ds = sorted(d for _, d in items)
+        mid = ds[len(ds) // 2]
+        off_all.update({r: f'{d:%d/%m/%Y}' for r, d in items if abs((d - mid).days) >= gap_days})
     return {'state': 'ready', 'checked': sum(len(v) for v in batches.values()),
-            'off_count': sum(g['off_count'] for g in out), 'batches': out}
+            'off_count': sum(g['off_count'] for g in out), 'batches': out, 'off_all': off_all}
 
 
 GEO_PREFETCH_MAX = 400          # số điểm (ô ~110 m) tra sẵn địa chỉ tối đa mỗi link
@@ -1080,6 +1085,7 @@ def geo_prefetch(st):
             list(ex.map(one, jpgs))
             others = [e for e in st.get('entries') or [] if not str(e.get('rel', '')).lower().endswith(('.jpg', '.jpeg'))]
             list(ex.map(full, (need_full + others)[:DUP_FULL_FETCH]))
+        st['coords'] = coords
         try:
             P = _pipeline()
             code_of = {r: c for c, rs in P.group_names(list(hashes)).items() for r in rs}
@@ -1310,13 +1316,15 @@ PLAN_PCT_RE = re.compile(r'(\d{1,3}(?:[.,]\d+)?)\s*%')
 PLAN_TYPE_RE = re.compile(r'(?<![A-Z0-9])(DP|LCD|GP|DS|LED)(?![A-Z0-9])')
 
 
-def plan_checks(rels, list_rows, master, merged):
+def plan_checks(rels, list_rows, master, merged, old=None):
     """Ảnh chia theo thư mục CHIẾN DỊCH (vd «Kênh/DP LCD/Rohto_V.Rohto - Ms. Mai - 100%/MÃ (1).jpg»).
 
     Tên thư mục có «N%» = tỉ lệ điểm phải chụp nghiệm thu tuần đó: 100% → mọi điểm trong list cùng kênh (và cùng
     loại màn nếu thư mục cha ghi DP / LCD / GP…) phải có ảnh trong thư mục; 10%, 30%… → chỉ cần khoảng N% số điểm.
     Không có % → không rõ tỉ lệ (hỏi người dùng). Trả None khi ảnh không chia theo chiến dịch.
+    `old` {rel: ngày}: ảnh chụp lệch đợt chụp chính (lẫn tuần cũ) — KHÔNG tính là đã có ảnh, ghi vào old_photos.
     """
+    old = old or {}
     import math
     from autopptx2.datasource import match_row, clean, to_qty, screen_qty
     P = _pipeline()
@@ -1343,11 +1351,14 @@ def plan_checks(rels, list_rows, master, merged):
         m = PLAN_PCT_RE.findall(name)
         pct = float(m[-1].replace(',', '.')) if m else None
         types = sorted({t for seg in d.split('/')[:-1] for t in PLAN_TYPE_RE.findall(seg.upper())})
-        have, scope = {}, set()
+        have, scope, olds = {}, set(), []
         for code, fs in P.group_names(rs).items():
             row, mc, kind = match_row(code, master, merged)
             key = str(mc or code).upper() if row and kind != 'none' else code.upper()
-            have[key] = have.get(key, 0) + len(fs)
+            new = [f for f in fs if f not in old]
+            olds += [{'code': key, 'date': old[f], 'rel': f} for f in fs if f in old]
+            if new:
+                have[key] = have.get(key, 0) + len(new)
             if row and kind != 'none':
                 scope.add((chan(row), brand(row)))
         n_type = lambda row: (sum(to_qty(row.get(t)) for t in types) if types else screen_qty(row))
@@ -1358,6 +1369,11 @@ def plan_checks(rels, list_rows, master, merged):
         item = {'folder': d, 'plan': name, 'percent': pct, 'screen_type': ' '.join(types), 'photos': len(rs),
                 'points_with_photos': len(have), 'list_points': len(targets),
                 'list_points_with_photos': len(with_ph), 'points_outside_list': len([c for c in have if c not in pts])}
+        if olds:     # ảnh lẫn tuần cũ: không tính; điểm CHỈ có ảnh cũ → coi như chưa có ảnh tuần này
+            item['old_photos'] = olds[:30]
+            only = sorted({o['code'] for o in olds} - set(have))
+            if only:
+                item['only_old_photo_codes'] = only[:50]
         if pct is None:
             item['status'] = 'unknown_percent'
         elif not targets:
@@ -1376,6 +1392,115 @@ def plan_checks(rels, list_rows, master, merged):
                     item['fewer_photos_than_screens'] = under[:50]
         plans.append(item)
     return plans
+
+
+def _code_norm(c):
+    return re.sub(r'[^A-Z0-9]', '', unicodedata.normalize('NFD', str(c or '')).upper())
+
+
+def _gps_m(a, b):
+    import math
+    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 6371000 * 2 * math.asin(min(1.0, math.sqrt(h)))
+
+
+def _gps_mid(pts):
+    pts = [p for p in pts if p]
+    if not pts:
+        return None
+    return (sorted(p[0] for p in pts)[len(pts) // 2], sorted(p[1] for p in pts)[len(pts) // 2])
+
+
+def suggest_codes(groups, master, merged, missing=(), coords=None, limit=3):
+    """Ảnh có mã KHÔNG có trong FILE TỔNG → gợi ý Code_RP đúng.
+
+    Dựa vào: tên gõ thiếu / dư chữ (HLBAUCA → HLBAUCAT), tên gần giống, điểm trong list đang THIẾU ẢNH (rất có thể
+    chính là ảnh đó bị đặt sai tên) và GPS ảnh so với ảnh đúng mã của các điểm khác trong link (≤ 150 m).
+    Trả [{code, photos, examples, suggestions: [{code, name, why, score, gps_m?, list_missing?}]}]."""
+    import difflib
+    from autopptx2.datasource import match_row, clean
+    coords = coords or {}
+    missing = {str(c).upper() for c in missing}
+    bad, ref = {}, {}
+    for code, rels in groups.items():
+        row, mc, kind = match_row(code, master, merged)
+        if kind == 'none':
+            bad[code] = rels
+        else:
+            ref.setdefault(str(mc or code).upper(), []).extend(coords.get(r) for r in rels)
+    if not bad:
+        return []
+    ref = {c: _gps_mid(v) for c, v in ref.items()}
+    ref = {c: v for c, v in ref.items() if v}
+    by_norm = {}
+    for c in master:
+        by_norm.setdefault(_code_norm(c), str(c))
+    norms = list(by_norm)
+    out = []
+    for code, rels in sorted(bad.items()):
+        nb = _code_norm(code)
+        cand = {}
+
+        def put(c, score, why):
+            c = str(c).upper()
+            if score > cand.get(c, (0, ''))[0]:
+                cand[c] = (score, why)
+        if len(nb) >= 4:
+            for nc in norms:
+                if nc != nb and nc.startswith(nb):
+                    put(by_norm[nc], 0.9 + 0.09 * len(nb) / len(nc), f'gõ thiếu {len(nc) - len(nb)} ký tự cuối')
+                elif len(nc) >= 5 and nb.startswith(nc):
+                    put(by_norm[nc], 0.86, f'gõ dư {len(nb) - len(nc)} ký tự cuối')
+        for nc in difflib.get_close_matches(nb, norms, n=5, cutoff=0.75):
+            put(by_norm[nc], round(difflib.SequenceMatcher(None, nb, nc).ratio(), 2), 'tên gần giống')
+        here = _gps_mid([coords.get(r) for r in rels])
+        if here:
+            for c, pos in ref.items():
+                dm = _gps_m(here, pos)
+                if dm <= 150 and c not in cand:
+                    put(c, 0.6, f'chụp cách ảnh của điểm này ~{int(dm)} m')
+        tail = re.search(r'[A-Z]{0,2}\d+[A-Z]?$', nb)      # đuôi phân biệt cơ sở / block: CS2, CS5, T8, B2…
+        sug = []
+        for c, (score, why) in cand.items():
+            row = master.get(c) or {}
+            if tail and score >= 0.75:
+                if _code_norm(c).endswith(tail.group(0)):
+                    score += 0.06
+                    why += f', cùng đuôi {tail.group(0)}'
+                else:
+                    score -= 0.03
+            it = {'code': c, 'name': str(clean(row.get('Name')) or '')[:80], 'why': why, 'score': round(score, 2)}
+            if here and c in ref:
+                it['gps_m'] = int(_gps_m(here, ref[c]))
+                if it['gps_m'] <= 150:
+                    score += 0.05
+            if c in missing:
+                it['list_missing'] = True
+                score += 0.05
+            sug.append((score, it))
+        sug.sort(key=lambda x: -x[0])
+        out.append({'code': code, 'photos': len(rels), 'examples': list(rels)[:3],
+                    'suggestions': [it for _, it in sug[:limit]]})
+    return out
+
+
+def apply_code_fixes(entries, fixes):
+    """Đổi mã ảnh khi xuất: {mã sai: mã đúng} → «HLBAUCA (1).jpg» thành «HLBAUCAT (1).jpg» (thư mục giữ nguyên)."""
+    from autopptx2.datasource import image_group_code
+    fx = {str(k).strip().upper(): str(v).strip() for k, v in (fixes or {}).items() if str(k).strip() and str(v).strip()}
+    if not fx:
+        return entries, 0
+    out, n = [], 0
+    for e in entries:
+        d, _, base = e['rel'].rpartition('/')
+        code = image_group_code(base)
+        good = fx.get(str(code).upper())
+        if good and base.startswith(code):
+            e = {**e, 'rel': (d + '/' if d else '') + good + base[len(code):], 'renamed_from': e['rel']}
+            n += 1
+        out.append(e)
+    return out, n
 
 
 def dup_summary(items, multi=False):
@@ -1514,7 +1639,7 @@ def filter_entries_by_codes(con, uid, entries, codes):
     return keep
 
 
-def link_import(jid, links, start, codes=None, folders=None):
+def link_import(jid, links, start, codes=None, folders=None, fixes=None):
     """Chạy nền: đọc thư mục chia sẻ → tải ảnh vào job → (tuỳ chọn) đưa vào hàng đợi xuất."""
     from concurrent.futures import ThreadPoolExecutor
     LF = _linkfetch()
@@ -1551,6 +1676,9 @@ def link_import(jid, links, start, codes=None, folders=None):
             entries = filter_folders(entries, folders)
             if not entries:
                 return fail('Không có ảnh nào trong các thư mục / plan đã chọn.')
+        n_fixed = 0
+        if fixes:                   # ảnh đặt sai Code_RP → đổi sang mã đúng (người dùng đã xác nhận)
+            entries, n_fixed = apply_code_fixes(entries, fixes)
         if codes:
             r0 = con.execute('SELECT user_id FROM jobs WHERE id=?', (jid,)).fetchone()
             entries = filter_entries_by_codes(con, r0['user_id'] if r0 else None, entries, codes)
@@ -1608,7 +1736,8 @@ def link_import(jid, links, start, codes=None, folders=None):
             return fail(f'Ảnh trong link quá {JOB_MAX_GB:g} GB — chia nhỏ báo cáo.')
         if not k:
             return fail('Không tải được ảnh nào từ link: ' + '; '.join(errs[:3]))
-        note = f'Đã lấy {k} ảnh từ link' + (f' (bỏ qua {len(errs)} file lỗi)' if errs else '')
+        note = f'Đã lấy {k} ảnh từ link' + (f' (bỏ qua {len(errs)} file lỗi)' if errs else '') + (
+            f' · đổi mã {n_fixed} ảnh đặt sai Code_RP' if n_fixed else '')
         with open(os.path.join(d, 'link.json'), 'w', encoding='utf-8') as f:
             json.dump({'links': links, 'provider': prov, 'photos': k, 'errors': errs[:200]}, f, ensure_ascii=False)
         if start:
@@ -1920,6 +2049,12 @@ OAUTH_TOKEN_DAYS = 90
 OAUTH_PARAMS = ('response_type', 'client_id', 'redirect_uri', 'state', 'code_challenge',
                 'code_challenge_method', 'scope', 'resource')
 MCP_VERSIONS = ('2025-06-18', '2025-03-26', '2024-11-05')
+# Icon máy chủ MCP nhúng thẳng (data URI) — ChatGPT/Claude hiện logo không cần tải từ ngoài.
+try:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static', 'mcp-icon-96.png'), 'rb') as _f:
+        MCP_ICON_DATA = 'data:image/png;base64,' + base64.b64encode(_f.read()).decode('ascii')
+except OSError:
+    MCP_ICON_DATA = ''
 _LOOP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _dl_key = None
 
@@ -1973,6 +2108,8 @@ REMOTE_MCP_INSTRUCTIONS = (
     'Muốn thêm chữ / logo / khung / đổi vị trí, màu trên slide (như Canva) thì dùng autopptx_design. '
     'Người dùng gửi LIST BÁN HÀNG (Excel) để so với tool / FILE TỔNG / ảnh: autopptx_compare_list; điểm bị báo thiếu '
     'mà đã có ảnh thì xem ảnh bằng autopptx_view_photos (theo next.calls) đếm số tivi thật — 1 ảnh có thể chụp 2 màn. '
+    'Ảnh đặt SAI Code_RP: autopptx_check_link / autopptx_compare_list tự gợi ý mã đúng (code_suggestions, '
+    'wrong_codes) — hỏi người dùng rồi xuất với code_fixes để ảnh vào đúng slide. '
     'Ảnh thường chia thư mục theo chiến dịch, tên có tỉ lệ chụp nghiệm thu («… - 100%», «… - 10%»): ĐỌC TÊN THƯ MỤC — '
     '100% thì mọi điểm phải có ảnh, 10% / 30% chỉ chụp mẫu nên không báo từng điểm thiếu (xem plans trong kết quả). '
     'Nhiều link (vd mỗi khu vực một link): truyền links=[…] để gộp. Link có nhiều plan / thư mục con: '
@@ -2043,6 +2180,9 @@ REMOTE_TOOLS = [
         folders={'type': 'array', 'items': {'type': 'string'},
                  'description': 'Chỉ lấy các thư mục con / plan này (tên trong folders của autopptx_check_link)'},
         split_by_folder=_B('true = MỖI PLAN / thư mục con MỘT FILE PPTX riêng (trong cùng một lần xuất)'),
+        code_fixes=_T('Ảnh đặt SAI Code_RP → gắn vào đúng điểm khi xuất, JSON {"MÃ_SAI": "MÃ_ĐÚNG"} (vd '
+                      '{"HLBAUCA": "HLBAUCAT"}). CHỈ dùng gợi ý trong code_suggestions / wrong_codes mà người dùng '
+                      'đã đồng ý.'),
         title=_T('Tên báo cáo / tên file PPTX, vd «Báo cáo CF W48»'),
         preset_id=_T('Mẫu slide từ autopptx_list_presets; bỏ trống = mẫu mặc định «Báo cáo»'),
         background=_T('path ảnh nền từ autopptx_list_backgrounds (tuỳ chọn)'),
@@ -2604,6 +2744,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Content-Length', '0')
                 self.end_headers()
                 return
+            if path in ('/favicon.ico', '/favicon.png', '/icon.png', '/apple-touch-icon.png') and m in ('GET', 'HEAD'):
+                return self.serve_static('mcp-icon.png')   # ChatGPT / Claude lấy icon kết nối từ đây
             mm = re.match(r'^/static/([a-z0-9_.-]+\.(?:png|svg|ico|css|js|html))$', path)
             if mm and m in ('GET', 'HEAD'):
                 return self.serve_static(mm.group(1))
@@ -3118,11 +3260,15 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(codes, str):
                 codes = re.split(r'[\s,;|]+', codes)
             codes = [str(c) for c in codes if str(c).strip()][:20000]
+            fixes = body.get('code_fixes') or {}
+            if not isinstance(fixes, dict):
+                raise ApiError(400, 'code_fixes phải là object {"MÃ_SAI": "MÃ_ĐÚNG"}.')
+            fixes = {str(k)[:80]: str(v)[:80] for k, v in list(fixes.items())[:500]}
             _link_busy.add(jid)
             with open(os.path.join(d, 'link.json.part'), 'w', encoding='utf-8') as f:
                 json.dump({'links': links, 'codes': len(codes), 'folders': folders}, f, ensure_ascii=False)
             threading.Thread(target=link_import, args=(jid, links, body.get('start', True) is not False, codes,
-                                                       folders), daemon=True, name=f'link-{jid}').start()
+                                                       folders, fixes), daemon=True, name=f'link-{jid}').start()
             return self.send_json({'ok': True, 'msg': 'Đang lấy ảnh từ link…'})
         if jid in _link_busy and m in ('PUT', 'POST') and sub != '/cancel':
             raise ApiError(400, 'Đang lấy ảnh từ link — chờ xong hoặc huỷ.')
@@ -3675,7 +3821,7 @@ class Handler(BaseHTTPRequestHandler):
             if not codes:
                 raise ApiError(400, 'Cần codes (danh sách Code_RP trong list bán hàng) hoặc list_link (file Excel).')
             list_rows = [{'Code_RP': c} for c in codes]
-        groups, photos_state, rels = {}, 'none', []
+        groups, photos_state, rels, date_info, coords = {}, 'none', [], None, {}
         links = req_links(d, required=False)
         if links:
             try:
@@ -3691,10 +3837,29 @@ class Handler(BaseHTTPRequestHandler):
             rels = [e['rel'] for e in filter_folders(st['entries'], d.get('folders'))]
             groups = P.group_names(rels)
             photos_state = 'checked'
+            sts = st.get('sts') or []
+            t_end = time.time() + 8                      # ngày chụp đọc nền sau khi liệt kê link (thường xong ngay)
+            for s_ in sts:
+                if s_.get('dups_done'):
+                    s_['dups_done'].wait(max(0.0, t_end - time.time()))
+            for i, s_ in enumerate(sts, 1):
+                pre = f'Link {i}/' if len(sts) > 1 else ''
+                coords.update({pre + r: g for r, g in (s_.get('coords') or {}).items()})
+            if sts and all(s_.get('dates') for s_ in sts):
+                old = {}
+                for i, s_ in enumerate(sts, 1):
+                    pre = f'Link {i}/' if len(sts) > 1 else ''
+                    old.update({pre + r: dt for r, dt in (s_['dates'].get('off_all') or {}).items()})
+                date_info = {'state': 'ready', 'old': old}
+            else:
+                date_info = {'state': 'checking'}
         elif isinstance(d.get('files'), list):          # trang web: tên ảnh trên máy người dùng (chưa tải lên)
             rels = [str(f) for f in d['files'] if isinstance(f, str)][:20000]
             groups = P.group_names(rels)
             photos_state = 'checked'
+            if isinstance(d.get('dates'), dict):        # web đọc ngày chụp EXIF trên máy, gửi kèm
+                dd = {str(k): str(v) for k, v in d['dates'].items() if isinstance(v, str)}
+                date_info = {'state': 'ready', 'old': date_outliers({r: dd[r] for r in rels if r in dd})['off_all']}
         off = {}
         for r in getattr(ex, 'off_rows', None) or []:
             off.setdefault(str(r.get('Code_RP') or '').strip().upper(), r)
@@ -3741,8 +3906,31 @@ class Handler(BaseHTTPRequestHandler):
                'missing_photos': miss[:lim], 'not_in_file_tong': nim[:lim], 'off': offl[:lim],
                'extra_photo_codes': extra[:lim], 'ok_codes': [r['code'] for r in okl][:2000],
                'verify_codes': verify[:200], 'verify_sites': sum(1 for r in miss if r.get('photo_codes')),
-               'plans': plan_checks(rels, list_rows, master, merged) if rels else None,
+               'plans': plan_checks(rels, list_rows, master, merged, (date_info or {}).get('old')) if rels else None,
                'truncated': any(len(x) > lim for x in (miss, nim, offl, extra))}
+        if photos_state == 'checked':
+            miss_codes = [r.get('matched_code') or r['code'] for r in rep_['rows'] if r['status'] == 'missing']
+            sug = suggest_codes(groups, master, merged, miss_codes, coords)
+            if sug:
+                out['wrong_codes'] = sug[:100]
+                top = {}
+                for w in sug:
+                    if w['suggestions']:
+                        top.setdefault(w['suggestions'][0]['code'], []).append(w['code'])
+                for r in out['missing_photos']:
+                    k = str(r.get('matched_code') or r['code']).upper()
+                    if top.get(k):
+                        r['maybe_wrong_named_photos'] = top[k]
+                for p_ in out.get('plans') or []:
+                    mc = [c for c in p_.get('missing_codes') or [] if top.get(c)]
+                    if mc:
+                        p_['maybe_wrong_named'] = {c: top[c] for c in mc}
+        if date_info:
+            code_r = {r: c for c, rs in groups.items() for r in rs}
+            oldm = date_info.get('old') or {}
+            out['date_check'] = {'state': date_info['state'], 'off_count': len(oldm),
+                                 'off_photos': [{'rel': r, 'date': v, 'code': code_r.get(r, '')}
+                                                for r, v in sorted(oldm.items())][:60]}
         with _write_lock:
             audit(con, u['id'], 'compare-list', f'{rep_["n_list"]} mã · {rep_["n_missing_sites"]} thiếu ảnh · '
                                                f'{rep_["n_not_in_master"]} ngoài FILE TỔNG')
@@ -3997,7 +4185,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({
                 'resource': base + '/mcp', 'authorization_servers': [base],
                 'bearer_methods_supported': ['header'], 'scopes_supported': [OAUTH_SCOPE],
-                'resource_name': 'AutoPPTX', 'resource_documentation': base + '/api/agent'})
+                'resource_name': 'AutoPPTX', 'resource_documentation': base + '/api/agent',
+                'logo_uri': base + '/static/mcp-icon.png'})
         if kind in ('oauth-authorization-server', 'openid-configuration'):
             return self.send_json({
                 'issuer': base,
@@ -4144,23 +4333,25 @@ menu tài khoản → «Khoá API cho AI agent».</p>
 </form>'''
         page = f'''<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Kết nối AutoPPTX</title>
+<link rel="icon" type="image/png" href="../static/mcp-icon.png">
 <style>body{{font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif;background:#0f1115;color:#e8e8ea;margin:0;
 display:flex;min-height:100vh;align-items:center;justify-content:center}}
 main{{background:#1a1d24;border:1px solid #2c3040;border-radius:14px;padding:28px;max-width:440px;width:calc(100% - 32px)}}
-h1{{font-size:20px;margin:0 0 12px}}.muted{{color:#9aa0ad;font-size:13px}}.err{{color:#ff7b7b}}
+h1{{font-size:20px;margin:0 0 12px}}.logo{{display:flex;align-items:center;gap:10px;margin:0 0 16px;font-weight:700;font-size:16px}}
+.logo img{{width:36px;height:36px}}.logo em{{font-style:normal;color:#f2b630}}.muted{{color:#9aa0ad;font-size:13px}}.err{{color:#ff7b7b}}
 label{{display:block;margin:12px 0 0;font-size:13px;color:#b9bec9}}
 input[type=email],input[type=password]{{display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:10px;
 border-radius:8px;border:1px solid #39405a;background:#11141a;color:#fff;font-size:15px}}
 .row{{display:flex;gap:10px;margin-top:18px}}button{{flex:1;padding:11px;border:0;border-radius:8px;background:#1f6feb;
 color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{background:#2a2f3d;color:#d5d8df}}</style>
-</head><body><main>{body}</main></body></html>'''.encode('utf-8')
+</head><body><main><div class="logo"><img src="../static/mcp-icon.png" alt=""><span>Auto<em>PPTX</em></span></div>{body}</main></body></html>'''.encode('utf-8')
         self.send_response(400 if fatal else 200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(page)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Frame-Options', 'DENY')
         self.send_header('Referrer-Policy', 'no-referrer')
-        self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; "
+        self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
                                                     "form-action 'self' https: http://localhost:* "
                                                     "http://127.0.0.1:*; frame-ancestors 'none'")
         self.end_headers()
@@ -4297,7 +4488,12 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             ver = params.get('protocolVersion')
             return ok({'protocolVersion': ver if ver in MCP_VERSIONS else MCP_VERSIONS[0],
                        'capabilities': {'tools': {'listChanged': False}},
-                       'serverInfo': {'name': 'autopptx', 'title': 'AutoPPTX', 'version': '1.1.0'},
+                       'serverInfo': {'name': 'autopptx', 'title': 'AutoPPTX', 'version': '1.1.0',
+                                      'websiteUrl': self.public_base() + '/',
+                                      'icons': ([{'src': MCP_ICON_DATA, 'mimeType': 'image/png', 'sizes': ['96x96']}]
+                                                if MCP_ICON_DATA else [])
+                                               + [{'src': self.public_base() + '/static/mcp-icon.png',
+                                                   'mimeType': 'image/png', 'sizes': ['256x256']}]},
                        'instructions': REMOTE_MCP_INSTRUCTIONS})
         if method == 'ping':
             return ok({})
@@ -4433,6 +4629,29 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             except ApiError:
                 pass
         out['exif'] = exif_summary(ex)
+        if out.get('codes_not_in_file_tong'):
+            try:
+                row_x = self.excel_for(self._mcp_con, self._mcp_uid)
+                src = sources_cached(self._mcp_con, row_x) if row_x else None
+                if src:
+                    from autopptx2.datasource import build_merged_groups
+                    master = src.excel.by_code(None)
+                    coords = {}
+                    sts = [_link_lists.get(l) or {} for l in req_links(body)]
+                    for i, s_ in enumerate(sts, 1):
+                        pre = f'Link {i}/' if len(sts) > 1 else ''
+                        coords.update({pre + r: g for r, g in (s_.get('coords') or {}).items()})
+                    sug = suggest_codes(_pipeline().group_names(lst.get('files') or []), master,
+                                        build_merged_groups(master), (), coords)
+                    if sug:
+                        out['code_suggestions'] = sug[:50]
+                        out['hint'] = ('Mã trong codes_not_in_file_tong KHÔNG có trong FILE TỔNG — thường do đặt sai tên '
+                                       'ảnh. code_suggestions gợi ý mã đúng (why: gõ thiếu / dư chữ, tên gần giống, gần '
+                                       'vị trí GPS). Hỏi người dùng xác nhận từng mã, rồi khi xuất truyền code_fixes '
+                                       '{"MÃ_SAI": "MÃ_ĐÚNG"} để ảnh vào đúng slide của điểm. Không có gợi ý thì ảnh ra '
+                                       'slide riêng thiếu thông tin.')
+            except ApiError:
+                pass
         try:
             geos = [(_link_lists.get(l) or {}).get('geo') or {} for l in req_links(body)]
             n_loc = sum(g.get('locations') or 0 for g in geos)
@@ -4520,6 +4739,10 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                         'rõ. Điểm 0 ảnh thì chắc chắn thiếu, không cần xem. Báo kết quả SAU KHI đã đếm. ' + d['how'])
             d['next'] = {'tool': 'autopptx_view_photos',
                          'calls': [{**base, 'codes': b, 'max_per_code': 24, 'max_images': 24} for b in batches[:20]]}
+        dc = d.get('date_check') or {}
+        if dc.get('off_count') and not d.get('plans'):
+            d['how'] = (f'⚠️ {dc["off_count"]} ảnh có ngày chụp lệch đợt chụp chính ≥ 5 ngày (date_check) — có thể lẫn '
+                        'ảnh tuần cũ: báo mã + ngày chụp, hỏi giữ hay bỏ. ' + d['how'])
         plans = d.get('plans')
         if plans:
             # ảnh chia theo thư mục chiến dịch: tỉ lệ chụp nằm trong tên thư mục — đánh giá theo từng plan
@@ -4541,6 +4764,9 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                    'chụp lại cùng 1 màn chỉ tính 1) rồi mới kết luận; ' if calls else 'xem ảnh đếm màn trước khi kết '
                    'luận; ') +
                 'percent < 100 (10%, 30%…) → CHỤP MẪU: chỉ cần need_points điểm có ảnh, KHÔNG báo từng điểm thiếu; '
+                'ẢNH LẪN TUẦN CŨ (date_check, old_photos — ngày chụp lệch đợt chính ≥ 5 ngày) ĐÃ BỊ TRỪ khỏi số điểm '
+                'có ảnh: only_old_photo_codes = điểm chỉ có ảnh cũ, coi như chưa chụp tuần này — nói rõ «thiếu vì '
+                'ảnh có ngày …» (có thể do máy sai giờ) và hỏi giữ hay bỏ; '
                 'status=missing → báo plan đó thiếu mẫu (có / cần). status=unknown_percent (tên không ghi %) → hỏi '
                 'người dùng tỉ lệ của plan. status=no_list_points → plan chạy ở điểm ngoài list (chuỗi khác) — nhắc '
                 'nhẹ. Báo ngắn gọn: bao nhiêu plan đủ / thiếu, liệt kê plan thiếu kèm điểm thiếu của plan 100%; '
@@ -4548,6 +4774,11 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             d.pop('next', None)
             if calls:
                 d['next'] = {'tool': 'autopptx_view_photos', 'calls': calls[:20]}
+        if d.get('wrong_codes'):
+            d['how'] = ('ẢNH SAI MÃ: wrong_codes = ảnh có mã không có trong FILE TỔNG kèm gợi ý mã đúng; điểm thiếu ảnh có '
+                        'maybe_wrong_named_photos (plan: maybe_wrong_named) thì RẤT CÓ THỂ ảnh đã chụp nhưng đặt sai tên — '
+                        'đừng báo thiếu ngay: nói «điểm X có thể là ảnh <mã sai>», hỏi người dùng xác nhận, rồi khi xuất '
+                        'truyền code_fixes {"MÃ_SAI": "MÃ_ĐÚNG"}. ' + d['how'])
         return d
 
     def mt_check_names(self, a):
@@ -4598,6 +4829,14 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             lb['start'] = True
             if a.get('codes'):
                 lb['codes'] = a['codes']
+            if a.get('code_fixes'):
+                fx = a['code_fixes']
+                if isinstance(fx, str):
+                    try:
+                        fx = json.loads(fx)
+                    except ValueError:
+                        raise ApiError(400, 'code_fixes phải là JSON {"MÃ_SAI": "MÃ_ĐÚNG"}.')
+                lb['code_fixes'] = fx
             self.loop('POST', f'/jobs/{jid}/link', lb)
         except ApiError:
             try:

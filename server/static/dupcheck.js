@@ -220,6 +220,9 @@
     return h;
   }
 
+  // Ngày chụp EXIF của 1 ảnh (đọc phần đầu file) — tab «Kiểm tra thiếu ảnh» dùng để trừ ảnh lẫn tuần cũ.
+  window.exifDateOf = async file => { try { return (await exifThumb(file)).dt || null; } catch (e) { return null; } };
+
   window.dupCheckDlg = async function () {
     if (!S.groups || !S.groups.length) return toast('Thêm thư mục ảnh trước (tab Nguồn).');
     let box = null;

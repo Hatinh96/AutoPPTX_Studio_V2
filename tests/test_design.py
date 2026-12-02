@@ -657,6 +657,97 @@ class DesignServerTest(T.RemoteMcpTest):
         # không chia thư mục chiến dịch (không có %) → không có plans
         self.assertIsNone(self.S.plan_checks(['W48/HL1 (1).jpg', 'W48/a/HL2 (1).jpg'], lst, master, merged))
 
+    def test_campaign_old_week_photos_not_counted(self):
+        """Ảnh lẫn tuần cũ (lệch đợt chụp ≥ 5 ngày) KHÔNG tính vào số điểm có ảnh của chiến dịch: 10% mà ảnh mẫu
+        duy nhất là ảnh cũ → thiếu mẫu; 100% mà điểm chỉ có ảnh cũ → điểm đó coi như chưa chụp tuần này."""
+        from autopptx2.datasource import build_merged_groups
+        master = {f'HL{i}': {'Code_RP': f'HL{i}', 'Name': f'Highlands {i}', 'Channel': 'Coffee', 'DP': 1}
+                  for i in range(1, 6)}
+        merged = build_merged_groups(master)
+        lst = [{'Code_RP': c} for c in master]
+        W = 'W48/Coffee/'
+        rels = [W + f'Rohto - 100%/HL{i} (1).jpg' for i in range(1, 6)] + [W + 'Kingsport - 10%/HL5 (2).jpg',
+                                                                            W + 'Edutalk - 10%/HL2 (2).jpg']
+        dates = {r: '2026:11:29 09:00:00' for r in rels}
+        dates[W + 'Rohto - 100%/HL3 (1).jpg'] = '2026:11:22 08:00:00'
+        dates[W + 'Kingsport - 10%/HL5 (2).jpg'] = '2026:11:15 09:00:00'
+        old = self.S.date_outliers(dates)['off_all']
+        self.assertEqual(set(old), {W + 'Rohto - 100%/HL3 (1).jpg', W + 'Kingsport - 10%/HL5 (2).jpg'})
+        P = {p['plan']: p for p in self.S.plan_checks(rels, lst, master, merged, old)}
+        ro, ki, ed = P['Rohto - 100%'], P['Kingsport - 10%'], P['Edutalk - 10%']
+        self.assertEqual((ro['status'], ro['list_points_with_photos'], ro['missing_codes'], ro['only_old_photo_codes']),
+                         ('missing', 4, ['HL3'], ['HL3']))
+        self.assertEqual(ro['old_photos'], [{'code': 'HL3', 'date': '22/11/2026', 'rel': W + 'Rohto - 100%/HL3 (1).jpg'}])
+        self.assertEqual((ki['status'], ki['need_points'], ki['points_with_photos'], ki['only_old_photo_codes']),
+                         ('missing', 1, 0, ['HL5']))
+        self.assertEqual(ed['status'], 'ok')
+        # không có ngày chụp → như cũ (Kingsport tính là có mẫu)
+        self.assertEqual({p['plan']: p['status'] for p in self.S.plan_checks(rels, lst, master, merged)}['Kingsport - 10%'],
+                         'ok')
+        # web: gửi tên ảnh + ngày chụp đọc trên máy
+        sess = self.login('agent@x.vn', 'agentpass1')
+        files = ['W48/Coffee/Rohto - 100%/LNK01 (1).jpg', 'W48/Coffee/Rohto - 100%/LNK02 (1).jpg',
+                 'W48/Coffee/Kingsport - 10%/LNK01 (2).jpg']
+        st, r = self.req('POST', '/api/compare/list', sess, {
+            'files': files, 'codes': ['LNK01', 'LNK02'],
+            'dates': {files[0]: '2026:11:29 09:00:00', files[1]: '2026:11:30 09:00:00', files[2]: '2026:11:15 09:00:00'}})
+        self.assertEqual(st, 200, r)
+        self.assertEqual((r['date_check']['off_count'], r['date_check']['off_photos'][0]['code']), (1, 'LNK01'))
+        k = next(p for p in r['plans'] if p['plan'] == 'Kingsport - 10%')
+        self.assertEqual((k['status'], k['only_old_photo_codes']), ('missing', ['LNK01']))
+
+    def test_wrong_code_suggestions(self):
+        """Ảnh đặt sai Code_RP: gợi ý mã đúng (gõ thiếu / dư chữ, gần giống, GPS), ưu tiên điểm trong list đang thiếu."""
+        from autopptx2.datasource import build_merged_groups
+        master = {c: {'Code_RP': c, 'Name': 'Điểm ' + c} for c in ('HLBAUCAT', 'HLBAUCATB', 'HLLEVANSY', 'KFCVINATEX')}
+        merged = build_merged_groups(master)
+        groups = {'HLBAUCA': ['W/HLBAUCA (1).jpg'], 'HLLEVANSI': ['W/HLLEVANSI (1).jpg'],
+                  'KFCVINATEXX': ['W/KFCVINATEXX (1).jpg'], 'ABCXYZ': ['W/ABCXYZ (1).jpg'],
+                  'HLLEVANSY': ['W/HLLEVANSY (1).jpg'], 'HLBAUCAT': ['W/HLBAUCAT (1).jpg']}
+        coords = {'W/ABCXYZ (1).jpg': (10.0300, 105.7700), 'W/HLLEVANSY (1).jpg': (10.0301, 105.7701)}
+        sug = {x['code']: x['suggestions'] for x in self.S.suggest_codes(groups, master, merged, ['HLBAUCATB'], coords)}
+        self.assertEqual(set(sug), {'HLBAUCA', 'ABCXYZ'})      # mã đúng / mã tự khớp gần đúng (HLLEVANSI…) không gợi ý
+        self.assertEqual([x['code'] for x in sug['HLBAUCA']][:2], ['HLBAUCATB', 'HLBAUCAT'])  # điểm đang thiếu lên đầu
+        self.assertTrue(sug['HLBAUCA'][0]['list_missing'])
+        self.assertIn('gõ thiếu', sug['HLBAUCA'][1]['why'])
+        self.assertEqual(sug['ABCXYZ'][0]['code'], 'HLLEVANSY')                              # chỉ nhờ GPS (~15 m)
+        self.assertLess(sug['ABCXYZ'][0]['gps_m'], 50)
+        # thật (link W47 Tuấn): «DHLAODONGXAHOICS2» → cơ sở 2 phải đứng trước bản không có CS2
+        m2 = {c: {'Code_RP': c, 'Name': n} for c, n in (('DHLAODONGXAHOI', 'ĐH LAO ĐỘNG XÃ HỘI'),
+                                                       ('DAIHOCLAODONGXAHOICS2', 'ĐẠI HỌC LAO ĐỘNG - XÃ HỘI CS2'))}
+        s2 = self.S.suggest_codes({'DHLAODONGXAHOICS2': ['a.jpg']}, m2, build_merged_groups(m2))[0]['suggestions']
+        self.assertEqual([x['code'] for x in s2], ['DAIHOCLAODONGXAHOICS2', 'DHLAODONGXAHOI'])
+        self.assertIn('cùng đuôi CS2', s2[0]['why'])
+        # đổi mã khi xuất
+        es, n = self.S.apply_code_fixes([{'rel': 'W48/a/HLBAUCA (1).jpg'}, {'rel': 'W48/a/HLBAUCA_2.jpg'},
+                                         {'rel': 'W48/a/HLBAUCAT (3).jpg'}], {'hlbauca': 'HLBAUCAT'})
+        self.assertEqual(([e['rel'] for e in es], n),
+                         (['W48/a/HLBAUCAT (1).jpg', 'W48/a/HLBAUCAT_2.jpg', 'W48/a/HLBAUCAT (3).jpg'], 2))
+        # web so list: điểm đang thiếu ảnh được nối với ảnh sai tên
+        sess = self.login('agent@x.vn', 'agentpass1')
+        st, r = self.req('POST', '/api/compare/list', sess, {
+            'files': ['W48/LNK01 (1).jpg', 'W48/LNK0 (1).jpg'], 'codes': ['LNK01', 'LNK02']})
+        self.assertEqual(st, 200, r)
+        self.assertEqual(r['wrong_codes'][0]['code'], 'LNK0')
+        self.assertEqual(r['wrong_codes'][0]['suggestions'][0]['code'], 'LNK02')
+        self.assertEqual(r['missing_photos'][0]['maybe_wrong_named_photos'], ['LNK0'])
+        # AI: check_link gợi ý; xuất với code_fixes → ảnh KHONGCO vào slide của LNK02, không còn mã lạ
+        _, tok = self.full_connect()
+        at = tok['access_token']
+        link = 'https://drive.google.com/drive/folders/abc'
+        err, chk = self.tool(at, 'autopptx_check_link', {'link': link})
+        self.assertFalse(err, chk)
+        self.assertIn('KHONGCO', chk['codes_not_in_file_tong'])
+        self.assertEqual(chk.get('code_suggestions', [{}])[0].get('code'), 'KHONGCO')
+        err, out = self.tool(at, 'autopptx_export_from_link', {'link': link, 'title': 'Đổi mã',
+                                                               'code_fixes': '{"KHONGCO": "LNK02"}'})
+        self.assertFalse(err, out)
+        t0 = time.time()
+        while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+            err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+        self.assertEqual(out['state'], 'done', out)
+        self.assertNotIn('KHONGCO', json.dumps(out, ensure_ascii=False))
+
     def test_view_photos_all_and_offset(self):
         """AI xem tới 24 ảnh mỗi mã; còn ảnh thì có next (offset) để xem tiếp — không kết luận khi chưa xem hết."""
         _, tok = self.full_connect()
