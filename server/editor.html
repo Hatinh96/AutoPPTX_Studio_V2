@@ -8,142 +8,108 @@
 <link rel="icon" type="image/png" href="static/favicon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="static/ds.css?v=1">
 <style>
-:root{--bg:#0c0c0f;--panel:#161619;--side:#121215;--input:#1e1e22;--border:#2a2a30;--work:#0a0a0d;
-  --text:#e8e8ec;--muted:#a6a6b3;--dim:#9a9aa8;--accent:#1774d2;--accent-h:#3595ee;--sel:#16304f;--sel-t:#7cbcf7;
-  --guide:#2e9bff;--ok:#34d399;--warn:#fbbf24;--err:#f87171}
-*{box-sizing:border-box}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:12px/1.4 'Be Vietnam Pro',system-ui,sans-serif}
-a{color:#4aa3f5}a:hover{color:#7cbcf7}
-button,input,select{font:inherit;color:inherit}
-.hidden{display:none!important}
-.btn{height:28px;padding:0 10px;border-radius:7px;border:1px solid var(--border);background:var(--input);color:var(--text);cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
-.btn:hover{border-color:#3a3a44}
-.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
-.btn.pri:hover{background:var(--accent-h)}
-.btn.ghost{background:transparent;border-color:transparent}
-.btn.sm{height:24px;padding:0 8px;font-size:11px}
-.btn.icon{width:28px;padding:0;justify-content:center}
-.btn.danger{color:#fca5a5;border-color:#5b2a2a;background:transparent}
-.btn:disabled{opacity:.45;cursor:default}
-.inp,select.inp{height:28px;width:100%;background:var(--input);border:1px solid var(--border);border-radius:6px;padding:0 8px;color:var(--text)}
-.inp:focus{outline:2px solid #2e9bff;outline-offset:-1px}
-label.f{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--muted)}
-label.c{display:flex;align-items:center;gap:6px;cursor:pointer}
-input[type=checkbox],input[type=range]{accent-color:var(--accent)}
-.card{background:var(--panel);border:1px solid var(--border);border-radius:9px;padding:9px 10px;display:flex;flex-direction:column;gap:7px}
-.g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-.g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-.step{width:17px;height:17px;border-radius:50%;background:var(--accent);color:#fff;display:inline-grid;place-items:center;font-size:10px;font-weight:700;flex-shrink:0}
-.h{display:flex;align-items:center;gap:7px;font-weight:600;font-size:12px}
-.avs{display:inline-flex;align-items:center}.avs i{width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font:700 9px/1 system-ui,sans-serif;color:#fff;margin-left:-7px;border:2px solid var(--panel);font-style:normal;position:relative}.avs i:first-child{margin-left:0}.avs i.busy::after{content:"";position:absolute;right:-2px;bottom:-2px;width:8px;height:8px;border-radius:50%;background:#22c55e;border:2px solid var(--panel)}
-.tm{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)}.tm:last-child{border-bottom:0}.tm .avs i{width:30px;height:30px;font-size:11px}.tm .bar{height:4px;border-radius:2px;background:#2a2a33;margin-top:5px;overflow:hidden}.tm .bar b{display:block;height:100%;background:var(--accent)}.tag{font-size:10px;padding:1px 7px;border-radius:99px;background:#2b2140;color:#c4a6ff;white-space:nowrap}
-.muted{color:var(--muted)}.small{font-size:11px}.tiny{font-size:10px}
-.ok{color:var(--ok)}.warn{color:var(--warn)}.err{color:var(--err)}
-.stat{background:var(--input);border-radius:6px;padding:5px 3px;text-align:center}
-.stat b{display:block;font-size:14px}
-.stat span{font-size:10px;color:var(--dim)}
-/* khung */
+/* Riêng trình biên tập — token & component dùng chung nằm ở static/ds.css */
+/* ─── 6. App shell ─── */
 #app{height:100vh;display:flex;flex-direction:column;overflow:hidden}
-#app>header{height:44px;flex-shrink:0;display:flex;align-items:center;gap:4px;padding:0 8px;background:var(--panel);border-bottom:1px solid var(--border);overflow-x:auto}
-.sep{width:1px;height:18px;background:var(--border);margin:0 4px;flex-shrink:0}
-.seg{display:flex;background:var(--input);border:1px solid var(--border);border-radius:7px;padding:2px;flex-shrink:0}
-.seg button{height:22px;padding:0 10px;border:0;border-radius:5px;background:transparent;color:#c9c9d2;cursor:pointer}
-.seg button.on{background:var(--accent);color:#fff;font-weight:600}
+#app>header{height:52px;flex-shrink:0;display:flex;align-items:center;gap:var(--s-2);padding:0 var(--s-4) 0 var(--s-3);background:var(--surface-1);border-bottom:1px solid var(--border);overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+#app>header::-webkit-scrollbar{display:none}
+#app>header>*{flex-shrink:0}
+.sep{width:1px;height:20px;background:var(--border);margin:0 var(--s-2);flex-shrink:0}
+.tgroup{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:var(--r-md);background:var(--surface-sunken);border:1px solid var(--border-subtle);flex-shrink:0}
+.tgroup .btn{--bh:26px;border-color:transparent;background:transparent;box-shadow:none;color:var(--text-2)}
+.tgroup .btn:hover{background:var(--surface-3);color:var(--text)}
+.tgroup .zl{min-width:44px;text-align:center;font-variant-numeric:tabular-nums;font-size:var(--fs-xs);font-weight:var(--fw-medium);color:var(--text)}
+label.tgl{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 var(--s-3);border-radius:var(--r-sm);cursor:pointer;color:var(--text-2);font-size:var(--fs-xs);font-weight:var(--fw-medium);user-select:none;transition:background var(--dur-1),color var(--dur-1)}
+label.tgl:hover{color:var(--text);background:var(--surface-3)}
+label.tgl input{position:absolute;opacity:0;pointer-events:none;width:0;height:0}
+label.tgl svg{opacity:.75}
+label.tgl:has(input:checked){background:var(--accent-soft-2);color:var(--accent-text)}
+label.tgl:has(input:checked) svg{opacity:1}
+label.tgl:has(input:focus-visible){box-shadow:var(--focus)}
+.hfield{display:flex;align-items:center;gap:var(--s-2);flex-shrink:0}
+.hfield>span{font-size:var(--fs-xs);color:var(--text-3);font-weight:var(--fw-medium)}
+.hfield select.inp{height:30px}
+.status-chip{display:inline-flex;align-items:center;gap:7px;height:26px;padding:0 var(--s-3);border-radius:var(--r-full);font-size:var(--fs-2xs);font-weight:var(--fw-medium);white-space:nowrap;max-width:230px;
+  background:var(--success-soft);color:var(--green-300);border:1px solid var(--success-border);flex-shrink:1!important;min-width:110px}
+.status-chip span{overflow:hidden;text-overflow:ellipsis}.status-chip .status-dot{flex-shrink:0}
+.status-chip.is-err{background:var(--danger-soft);color:var(--red-300);border-color:var(--danger-border)}
+.status-chip.is-load{background:var(--surface-3);color:var(--text-2);border-color:var(--border)}
+#bAcc{border-radius:50%;width:32px;height:32px;padding:0;font-weight:var(--fw-bold);font-size:var(--fs-xs);background:linear-gradient(135deg,var(--blue-600),var(--blue-800));border:1px solid rgba(255,255,255,.12);color:#fff}
+#bAcc:hover{filter:brightness(1.12)}
+#bExport{--bh:34px;padding:0 var(--s-5)}
+.hbrand{display:flex;align-items:center;gap:var(--s-4);padding-right:var(--s-3);flex-shrink:0;color:inherit;text-decoration:none;border-radius:var(--r-sm)}
+.hbrand:hover img{opacity:.85}
+.hbrand img{height:22px;width:auto;display:block}
+.hbrand .v{width:1px;height:24px;background:var(--border)}
+.hbrand b{font-size:var(--fs-md);font-weight:var(--fw-bold);line-height:1.1;letter-spacing:-.01em}
+.hbrand b em{font-style:normal;color:var(--brand-gold)}
+.hbrand .sub{font-size:var(--fs-2xs);color:var(--text-3)}
+
 #body{flex:1;min-height:0;display:flex}
-nav#rail{width:52px;flex-shrink:0;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;gap:2px;padding-top:6px}
-nav#rail button{width:46px;height:44px;border-radius:8px;border:0;background:transparent;color:var(--dim);font-size:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer}
-nav#rail button:hover{color:var(--text)}
-nav#rail button.on{background:var(--sel);color:var(--sel-t)}
-aside#side{width:284px;flex-shrink:0;background:var(--side);border-right:1px solid var(--border);overflow:auto;padding:10px;display:flex;flex-direction:column;gap:9px}
-aside#insp{width:252px;flex-shrink:0;background:var(--side);border-left:1px solid var(--border);overflow:auto;padding:10px;display:flex;flex-direction:column;gap:9px}
-aside h2{margin:0;font-size:13px;font-weight:600}
-aside::-webkit-scrollbar,#thumbs::-webkit-scrollbar{width:6px;height:6px}
-aside::-webkit-scrollbar-thumb,#thumbs::-webkit-scrollbar-thumb{background:#2e2e36;border-radius:3px}
-main#work{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--work)}
-#stage{flex:1;min-height:0;position:relative;overflow:auto;display:grid;place-items:center;padding:14px;outline:none}
-#slide{position:relative;background:#fff;box-shadow:0 18px 50px rgba(0,0,0,.55);border-radius:3px;overflow:hidden;flex-shrink:0;user-select:none;touch-action:none}
+nav#rail{width:64px;flex-shrink:0;background:var(--surface-1);border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;gap:var(--s-1);padding:var(--s-3) 0}
+nav#rail button{width:52px;height:52px;border-radius:var(--r-md);border:0;background:transparent;color:var(--text-3);font-size:var(--fs-2xs);font-weight:var(--fw-medium);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;cursor:pointer;position:relative;transition:background var(--dur-1),color var(--dur-1)}
+nav#rail button:hover{color:var(--text);background:var(--surface-3)}
+nav#rail button.on{background:var(--accent-soft-2);color:var(--accent-text)}
+nav#rail button.on::before{content:"";position:absolute;left:-6px;top:12px;bottom:12px;width:3px;border-radius:0 3px 3px 0;background:var(--accent)}
+aside#side{width:300px;flex-shrink:0;background:var(--surface-1);border-right:1px solid var(--border);overflow:auto;padding:var(--s-5) var(--s-4);display:flex;flex-direction:column;gap:var(--s-4)}
+aside#insp{width:272px;flex-shrink:0;background:var(--surface-1);border-left:1px solid var(--border);overflow:auto;padding:var(--s-5) var(--s-4);display:flex;flex-direction:column;gap:var(--s-4)}
+aside h2{margin:0;font-size:var(--fs-lg);font-weight:var(--fw-semibold);letter-spacing:-.01em;line-height:var(--lh-tight)}
+aside p{line-height:1.5}
+main#work{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--surface-sunken);
+  background-image:radial-gradient(circle at 1px 1px,rgba(255,255,255,.045) 1px,transparent 0);background-size:20px 20px}
+#stage{flex:1;min-height:0;position:relative;overflow:auto;display:grid;place-items:center;padding:var(--s-6);outline:none}
+#hint{position:absolute;left:50%;bottom:var(--s-3);transform:translateX(-50%);font-size:var(--fs-2xs);color:var(--text-3);background:rgba(15,19,27,.85);backdrop-filter:blur(6px);border:1px solid var(--border-subtle);border-radius:var(--r-full);padding:4px 12px;white-space:nowrap;pointer-events:none}
+#empty{position:absolute;left:0;right:0;top:var(--s-4);display:flex;justify-content:center;pointer-events:none}
+#empty div{background:rgba(19,24,34,.92);backdrop-filter:blur(6px);border:1px solid var(--border);border-radius:var(--r-full);padding:6px 16px;text-align:center;color:var(--text-2);font-size:var(--fs-xs);box-shadow:var(--e-2)}
+#strip{height:128px;flex-shrink:0;border-top:1px solid var(--border);background:var(--surface-1);display:flex;flex-direction:column;padding:var(--s-3) var(--s-4);gap:var(--s-3)}
+.strip-bar{display:flex;align-items:center;gap:var(--s-3);font-size:var(--fs-xs);color:var(--text-2);flex-wrap:nowrap;min-width:0;overflow:hidden}
+.strip-bar .pager{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:var(--r-md);background:var(--surface-sunken);border:1px solid var(--border-subtle)}
+.strip-bar .pager .btn{--bh:22px;border-color:transparent;background:transparent;box-shadow:none}
+.strip-bar .pager b{min-width:44px;text-align:center;color:var(--text);font-variant-numeric:tabular-nums}
+.legend{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--text-3)}
+.legend i{width:8px;height:8px;border-radius:50%}
+.search{position:relative;display:inline-flex;align-items:center}
+.search svg{position:absolute;left:8px;color:var(--text-3);pointer-events:none}
+.search .inp{padding-left:28px}
+#thumbs{flex:1;display:flex;gap:var(--s-3);overflow-x:auto;overflow-y:hidden;padding-bottom:2px}
+.th{width:96px;flex-shrink:0;border-radius:var(--r-md);padding:3px;display:flex;flex-direction:column;gap:3px;cursor:pointer;border:1px solid var(--border-subtle);background:var(--surface-2);text-align:left;color:var(--text);transition:border-color var(--dur-1)}
+.th:hover{border-color:var(--border-strong)}
+.th.on{border-color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
+.th .im{flex:1;width:100%;border-radius:var(--r-sm);background:var(--n-300) center/cover no-repeat;position:relative;min-height:40px}
+.th .n{position:absolute;right:4px;top:4px;font-size:var(--fs-2xs);font-weight:var(--fw-semibold);background:rgba(0,0,0,.65);padding:0 5px;border-radius:var(--r-xs)}
+.th .dot{position:absolute;left:5px;top:5px;width:8px;height:8px;border-radius:50%;box-shadow:0 0 0 2px rgba(0,0,0,.45)}
+.th .c{font-size:var(--fs-2xs);color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 2px}
+.th.on .c{color:var(--accent-text)}
+#app>footer{height:26px;flex-shrink:0;display:flex;align-items:center;gap:var(--s-5);padding:0 var(--s-4);background:var(--surface-1);border-top:1px solid var(--border);font-size:var(--fs-2xs);color:var(--text-3);white-space:nowrap;overflow:hidden}
+#app>footer #logLine::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--success);margin-right:8px;vertical-align:1px}
+
+/* ─── 7. Slide canvas — mô phỏng PPTX, giữ nguyên ─── */
+#slide{position:relative;background:#fff;box-shadow:0 0 0 1px rgba(255,255,255,.06),0 24px 60px rgba(0,0,0,.6);border-radius:2px;overflow:hidden;flex-shrink:0;user-select:none;touch-action:none}
 #slide .el{position:absolute;cursor:move}
 #slide .el.hid{display:none}
 #slide .el:hover{outline:1px dashed rgba(46,155,255,.6)}
 #slide .el.sel{outline:2px solid var(--guide)}
 #slide .el.locked{cursor:default}
 #slide .el.ex .ttext>span{display:block;width:100%}
-.chips{display:flex;flex-wrap:wrap;gap:4px}
-.chips button{height:22px;padding:0 7px;border-radius:99px;border:1px solid var(--border);background:var(--input);color:var(--text);font-size:10.5px;cursor:pointer}
-.chips button:hover{border-color:var(--guide)}
-.shp{height:54px;border-radius:8px;border:1px solid var(--border);background:var(--panel);cursor:pointer;display:grid;place-items:center;color:var(--muted);font-size:10px;gap:2px;padding:4px}
-.shp:hover{border-color:var(--guide);color:var(--text)}
-.logo-t{aspect-ratio:3/2;border-radius:7px;border:1px solid var(--border);background:#fff center/contain no-repeat;cursor:pointer;position:relative}
-.logo-t:hover{border-color:var(--guide)}
-.logo-t i{position:absolute;right:3px;bottom:3px;font:600 9px/1 system-ui;font-style:normal;background:rgba(0,0,0,.6);color:#fff;border-radius:3px;padding:2px 4px}
-.al{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
-.al button{height:26px;border-radius:6px;border:1px solid var(--border);background:var(--input);cursor:pointer;color:var(--text);font-size:10px;white-space:nowrap;padding:0 2px;overflow:hidden}
-.al button:hover{border-color:var(--guide)}
-textarea.inp{height:auto;min-height:56px;padding:6px 8px;resize:vertical;font:inherit;line-height:1.35}
-.hd{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;background:#fff;border:2px solid var(--guide);z-index:5}
-.guide{position:absolute;background:#ff4fa3;z-index:4;pointer-events:none}
+.hd{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;background:#fff;border:2px solid var(--guide);border-radius:2px;z-index:5}
+.guide{position:absolute;background:var(--pink-500);z-index:4;pointer-events:none}
 .cell{position:absolute;overflow:hidden;background:#d9dde3}
 .cell img{width:100%;height:100%;display:block}
 .stamp{position:absolute;font-weight:700;white-space:nowrap;line-height:1.1;pointer-events:none}
 .ttext{width:100%;height:100%;display:flex;align-items:center;overflow:hidden;line-height:1.15;word-break:break-word}
 table.info{width:100%;height:100%;border-collapse:collapse;table-layout:fixed}
 table.info td{padding:0 2px;vertical-align:middle;overflow:hidden}
-#hint{position:absolute;left:50%;bottom:6px;transform:translateX(-50%);font-size:10px;color:var(--dim);background:rgba(22,22,25,.85);border:1px solid var(--border);border-radius:99px;padding:2px 10px;opacity:.8;white-space:nowrap;pointer-events:none}
-#empty{position:absolute;left:0;right:0;top:8px;display:flex;justify-content:center;pointer-events:none}
-#empty div{background:rgba(22,22,25,.92);border:1px solid var(--border);border-radius:99px;padding:5px 14px;text-align:center;color:var(--muted);font-size:11px}
-#strip{height:116px;flex-shrink:0;border-top:1px solid var(--border);background:var(--side);display:flex;flex-direction:column;padding:6px 10px;gap:5px}
-#thumbs{flex:1;display:flex;gap:6px;overflow-x:auto;overflow-y:hidden;padding-bottom:4px}
-.th{width:78px;flex-shrink:0;border-radius:6px;padding:3px;display:flex;flex-direction:column;gap:2px;cursor:pointer;border:1px solid var(--border);background:#1a1a1e;text-align:left}
-.th.on{border:2px solid var(--guide);background:var(--sel)}
-.th .im{flex:1;width:100%;border-radius:5px;background:#2a2f38 center/cover no-repeat;position:relative;min-height:40px}
-.th .n{position:absolute;right:4px;top:4px;font-size:10px;background:rgba(0,0,0,.6);padding:0 4px;border-radius:3px}
-.th .dot{position:absolute;left:5px;top:5px;width:8px;height:8px;border-radius:50%}
-.th .c{font-size:10px;color:#c9c9d2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#app>footer{height:22px;flex-shrink:0;display:flex;align-items:center;gap:14px;padding:0 10px;background:var(--panel);border-top:1px solid var(--border);font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden}
-.drop{border:1.5px dashed #3a3a44;border-radius:8px;padding:10px;display:flex;flex-direction:column;align-items:center;gap:3px;text-align:center;color:var(--muted);cursor:pointer}
-.drop.over{border-color:var(--guide);background:rgba(46,155,255,.07)}
-.fold{display:flex;align-items:center;gap:8px;padding:5px 8px;background:var(--input);border-radius:7px}
-.fold div{flex:1;min-width:0;display:flex;flex-direction:column}
-.fold b{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pick{border-radius:8px;padding:5px;display:flex;flex-direction:column;gap:3px;align-items:flex-start;text-align:left;cursor:pointer;border:1px solid var(--border);background:var(--panel)}
-.pick.on{border:2px solid var(--guide);background:var(--sel)}
-.pick .pv{width:100%;aspect-ratio:16/9;border-radius:4px;background:#fff center/cover no-repeat;border:1px solid var(--border)}
-.layer{display:flex;align-items:center;gap:7px;padding:3px 7px;border-radius:6px;cursor:pointer}
-.layer:hover{background:var(--input)}
-.layer.on{background:var(--sel)}
-.sw{width:22px;height:22px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0}
-.sw.on{border-color:#fff}
-.pos4{display:grid;grid-template-columns:repeat(2,40px);gap:4px}
-.pos4 button{height:24px;border-radius:6px;border:1px solid var(--border);background:var(--input);cursor:pointer}
-.pos4 button.on{background:var(--accent);border-color:var(--accent)}
-/* hộp thoại */
-.ovl{position:fixed;inset:0;background:rgba(5,5,8,.62);display:grid;place-items:center;z-index:50;padding:16px}
-.dlg{width:min(640px,100%);max-height:calc(100vh - 32px);overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:0 30px 80px rgba(0,0,0,.6)}
-.dlg .hd2{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border)}
-.dlg .bd{padding:12px 16px;display:flex;flex-direction:column;gap:10px}
-.dlg .ft{display:flex;align-items:center;gap:8px;padding:10px 16px;border-top:1px solid var(--border);flex-wrap:wrap}
-.stp{display:flex;gap:14px}
-.stp .b{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:700;flex-shrink:0;background:var(--input);color:var(--dim);border:1px solid var(--border)}
-.stp.done .b{background:#12301f;color:#6ee7a0;border-color:#12301f}
-.stp.run .b{background:var(--accent);color:#fff;border-color:var(--accent)}
-.stp .t{font-weight:600;font-size:13px}
-.bar{height:8px;border-radius:99px;background:var(--border);overflow:hidden}
-.bar i{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .3s}
-.menu{position:fixed;z-index:60;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:6px;min-width:230px;box-shadow:0 18px 40px rgba(0,0,0,.5)}
-.menu button,.menu a{display:flex;width:100%;text-align:left;padding:6px 9px;border:0;background:transparent;border-radius:7px;cursor:pointer;color:var(--text);text-decoration:none}
-.menu button:hover,.menu a:hover{background:var(--input)}
-#toast{position:fixed;bottom:40px;left:50%;transform:translateX(-50%);background:#e8e8ec;color:#0c0c0f;padding:9px 16px;border-radius:8px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:70;max-width:90vw}
-#toast.show{opacity:1}
-.hbrand{display:flex;align-items:center;gap:9px;padding-right:6px;flex-shrink:0}
-.hbrand img{height:20px;width:auto;display:block}
-.hbrand .v{width:1px;height:20px;background:#34343c}
-.hbrand b{font-size:13px;line-height:1.1}
+
 /* đăng nhập: giao diện Golden Cloud nạp từ static/login.{html,css,js} */
 #login{position:fixed;inset:0;z-index:40;overflow-y:auto;overflow-x:hidden;background:#193fbc}
-@media (max-width:1180px){.hbrand .sub{display:none}}
-@media (max-width:900px){aside#side{width:260px}aside#insp{display:none}.hbrand img{display:none}.hbrand .v{display:none}}
-@media (max-width:640px){#body{flex-wrap:wrap}aside#side{width:100%;max-height:45vh}nav#rail{width:100%;flex-direction:row;height:auto;padding:4px;justify-content:center}}
+
+/* ─── Responsive ─── */
+@media (max-width:1560px){#bJobs span{display:none}#bJobs{width:var(--bh);padding:0}.hfield>span{display:none}}
+@media (max-width:1280px){.hbrand .sub{display:none}.legend{display:none}#bTeam #teamTxt{display:none}}
+@media (max-width:900px){aside#side{width:268px}aside#insp{display:none}.hbrand img{display:none}.hbrand .v{display:none}}
+@media (max-width:640px){#body{flex-wrap:wrap}aside#side{width:100%;max-height:45vh}nav#rail{width:100%;flex-direction:row;height:auto;padding:4px;justify-content:center}nav#rail button.on::before{display:none}}
 </style>
 </head>
 <body>
@@ -152,32 +118,39 @@ table.info td{padding:0 2px;vertical-align:middle;overflow:hidden}
 
 <div id="app" class="hidden">
   <header>
-    <div class="hbrand">
+    <a class="hbrand" href="/" title="Về trang chủ Golden 360">
       <img src="static/ga-logo-white.png" alt="Golden Asia">
       <span class="v"></span>
-      <div style="display:flex;flex-direction:column"><b>AutoPPTX</b><span class="tiny muted sub" id="hdrSub">bản web</span></div>
+      <div style="display:flex;flex-direction:column;gap:1px"><b>Auto<em>PPTX</em></b><span class="sub" id="hdrSub">bản web</span></div>
+    </a>
+    <div class="tgroup">
+      <button class="btn icon" id="bUndo" aria-label="Hoàn tác (Ctrl+Z)" title="Hoàn tác (Ctrl+Z)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg></button>
+      <button class="btn icon" id="bRedo" aria-label="Làm lại (Ctrl+Y)" title="Làm lại (Ctrl+Y)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg></button>
     </div>
-    <button class="btn icon ghost" id="bUndo" aria-label="Hoàn tác (Ctrl+Z)" title="Hoàn tác (Ctrl+Z)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg></button>
-    <button class="btn icon ghost" id="bRedo" aria-label="Làm lại (Ctrl+Y)" title="Làm lại (Ctrl+Y)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg></button>
+    <div class="tgroup">
+      <button class="btn icon" id="bZoomOut" aria-label="Thu nhỏ" title="Thu nhỏ"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg></button>
+      <span id="zoomLbl" class="zl">100%</span>
+      <button class="btn icon" id="bZoomIn" aria-label="Phóng to" title="Phóng to"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button class="btn" id="bFit" title="Vừa khung" style="padding:0 8px">Vừa</button>
+    </div>
+    <div class="tgroup">
+      <label class="tgl" title="Hít vào mép, tâm và phần tử khác (giữ Alt để tắt)"><input type="checkbox" id="cSnap" checked><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v7a6 6 0 0 0 12 0V3"/><path d="M6 7h4M14 7h4"/></svg>Hít</label>
+      <label class="tgl" title="Hiện lưới"><input type="checkbox" id="cGrid"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>Lưới</label>
+    </div>
     <div class="sep"></div>
-    <button class="btn icon sm" id="bZoomOut" aria-label="Thu nhỏ">−</button>
-    <span id="zoomLbl" style="width:38px;text-align:center;font-variant-numeric:tabular-nums">100%</span>
-    <button class="btn icon sm" id="bZoomIn" aria-label="Phóng to">+</button>
-    <button class="btn sm" id="bFit">Vừa</button>
-    <div class="sep"></div>
-    <label class="c" style="padding:0 4px"><input type="checkbox" id="cSnap" checked> Hít</label>
-    <label class="c" style="padding:0 4px"><input type="checkbox" id="cGrid"> Lưới</label>
-    <div class="seg" id="segDept" role="group" aria-label="Phòng ban" style="margin-left:6px"><button data-d="sales">Sales</button><button data-d="bd">BD</button></div>
-    <label style="display:flex;align-items:center;gap:6px;margin-left:6px;flex-shrink:0"><span class="muted">Mẫu</span>
-      <select class="inp" id="hdrPreset" style="width:auto;min-width:130px;max-width:190px"></select></label>
-    <button class="btn icon ghost" id="bSavePreset" aria-label="Lưu thành mẫu trên máy chủ" title="Lưu thành mẫu trên máy chủ"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h8V3"/><path d="M8 21v-7h8v7"/></svg></button>
-    <button class="btn icon ghost" id="bReset" aria-label="Đặt lại theo mẫu" title="Đặt lại theo mẫu"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></button>
+    <div class="seg accent" id="segDept" role="group" aria-label="Phòng ban"><button data-d="sales">Sales</button><button data-d="bd">BD</button></div>
+    <label class="hfield"><span>Mẫu</span>
+      <select class="inp" id="hdrPreset" style="width:auto;min-width:150px;max-width:210px"></select></label>
+    <div class="tgroup">
+      <button class="btn icon" id="bSavePreset" aria-label="Lưu thành mẫu trên máy chủ" title="Lưu thành mẫu trên máy chủ"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h8V3"/><path d="M8 21v-7h8v7"/></svg></button>
+      <button class="btn icon" id="bReset" aria-label="Đặt lại theo mẫu" title="Đặt lại theo mẫu"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></button>
+    </div>
     <div style="flex:1;min-width:8px"></div>
-    <button class="btn sm" id="bTeam" title="Ai đang làm việc" style="display:none;align-items:center;gap:7px;padding-left:10px"><span class="avs" id="teamAv"></span><span id="teamTxt" style="white-space:nowrap"></span></button>
-    <span id="syncChip" class="tiny" style="padding:3px 9px;border-radius:99px;background:#12261a;color:#6ee7a0;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis">Đang tải…</span>
-    <button class="btn" id="bJobs">Lần xuất</button>
-    <button class="btn pri" id="bExport" style="height:30px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>Xuất PPTX</button>
-    <button class="btn icon" id="bAcc" aria-label="Tài khoản" style="border-radius:50%;font-weight:600">?</button>
+    <button class="btn ghost sm" id="bTeam" title="Ai đang làm việc" style="display:none;gap:8px"><span class="avs" id="teamAv"></span><span id="teamTxt" style="white-space:nowrap"></span></button>
+    <span id="syncChip" class="status-chip is-load" title=""><span class="status-dot"></span><span id="syncTxt">Đang tải…</span></span>
+    <button class="btn" id="bJobs" title="Lần xuất"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/></svg><span>Lần xuất</span></button>
+    <button class="btn pri" id="bExport"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>Xuất PPTX</button>
+    <button class="btn icon" id="bAcc" aria-label="Tài khoản">?</button>
   </header>
 
   <div id="body">
@@ -196,16 +169,16 @@ table.info td{padding:0 2px;vertical-align:middle;overflow:hidden}
         <div id="hint">Kéo để di chuyển · Shift + bấm chọn nhiều · Delete xoá · Ctrl+D nhân bản · [ ] đổi lớp · Alt tắt hít · Ctrl + lăn zoom</div>
       </div>
       <section id="strip" aria-label="Dải ảnh theo mã">
-        <div style="display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted);flex-wrap:wrap">
-          <button class="btn icon sm" id="bPrev" aria-label="Nhóm trước">‹</button>
-          <b id="posLbl" style="color:var(--text)">0 / 0</b>
-          <button class="btn icon sm" id="bNext" aria-label="Nhóm sau">›</button>
-          <span id="estLbl"></span>
+        <div class="strip-bar">
+          <span class="pager"><button class="btn icon" id="bPrev" aria-label="Nhóm trước"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
+          <b id="posLbl">0 / 0</b>
+          <button class="btn icon" id="bNext" aria-label="Nhóm sau"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></button></span>
+          <span id="estLbl" class="ellip"></span>
           <span style="flex:1"></span>
-          <input class="inp" id="findCode" placeholder="Tìm mã…" style="width:140px;height:24px">
-          <span style="display:flex;align-items:center;gap:5px"><span class="dotk" style="width:8px;height:8px;border-radius:50%;background:var(--ok)"></span>khớp</span>
-          <span style="display:flex;align-items:center;gap:5px"><span style="width:8px;height:8px;border-radius:50%;background:var(--warn)"></span>gần đúng</span>
-          <span style="display:flex;align-items:center;gap:5px"><span style="width:8px;height:8px;border-radius:50%;background:var(--err)"></span>không có trong FILE TỔNG</span>
+          <span class="legend"><i style="background:var(--ok)"></i>khớp</span>
+          <span class="legend"><i style="background:var(--warn)"></i>gần đúng</span>
+          <span class="legend"><i style="background:var(--err)"></i>không có trong FILE TỔNG</span>
+          <span class="search"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input class="inp" id="findCode" placeholder="Tìm mã…" style="width:150px;height:26px;font-size:11px"></span>
         </div>
         <div id="thumbs"></div>
       </section>
@@ -262,7 +235,8 @@ async function pollJob(id){
 function modal(title, bodyHtml, buttons, opts = {}){
   return new Promise(res => {
     const ov = document.createElement('div'); ov.className = 'ovl';
-    ov.innerHTML = `<div class="dlg" role="dialog" aria-modal="true" style="${opts.width ? 'width:min(' + opts.width + 'px,100%)' : ''}"><div class="hd2"><h2 style="margin:0;font-size:15px;flex:1">${esc(title)}</h2></div><div class="bd">${bodyHtml}</div><div class="ft"><span style="flex:1"></span></div></div>`;
+    ov.innerHTML = `<div class="dlg" role="dialog" aria-modal="true" style="${opts.width ? 'width:min(' + opts.width + 'px,100%)' : ''}"><div class="hd2"><div class="grow"><h2>${esc(title)}</h2>${opts.sub ? `<span class="sub">${opts.sub}</span>` : ''}</div><button class="btn icon ghost x" data-x aria-label="Đóng"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div><div class="bd">${bodyHtml}</div><div class="ft">${opts.foot ? `<span class="small muted" style="margin-right:auto">${opts.foot}</span>` : ''}</div></div>`;
+    ov.querySelector('[data-x]').onclick = () => { ov.remove(); res(null); };
     const ft = ov.querySelector('.ft');
     (buttons || [['Đóng', 'btn', null]]).forEach(([l, c, v]) => { const b = document.createElement('button'); b.className = c; b.textContent = l; b.onclick = () => { const val = typeof v === 'function' ? v(ov) : v; if (val === false) return; ov.remove(); res(val); }; ft.appendChild(b); });
     document.body.appendChild(ov);
@@ -433,7 +407,7 @@ async function pollTeam(){
   const names = [...new Set([...busy.map(j => j.user), ...TEAM.online.map(o => o.name)])];
   const b = $('#bTeam');
   b.style.display = names.length ? 'inline-flex' : 'none';
-  $('#teamAv').innerHTML = names.slice(0, 4).map(n => avHtml(n, busyNames.has(n))).join('') + (names.length > 4 ? `<i style="background:#3a3a44">+${names.length - 4}</i>` : '');
+  $('#teamAv').innerHTML = names.slice(0, 4).map(n => avHtml(n, busyNames.has(n))).join('') + (names.length > 4 ? `<i style="background:var(--n-500)">+${names.length - 4}</i>` : '');
   $('#teamTxt').textContent = busy.length ? `${busy.length} đang xuất` : `${TEAM.online.length} đang online`;
   b.title = 'Đang làm việc: ' + names.join(', ');
 }
@@ -453,14 +427,14 @@ function teamHtml(){
   const busy = TEAM.jobs.filter(j => j.state !== 'done'), done = TEAM.jobs.filter(j => j.state === 'done').reverse().slice(0, 5);
   const on = TEAM.online.map(o => `<div class="tm"><span class="avs">${avHtml(o.name)}</span><div style="flex:1"><b>${esc(o.name)}</b>${o.user_id === TEAM.me ? ' <span class="tiny muted">(bạn)</span>' : ''}
       <div class="tiny muted">${o.via ? 'qua ' + esc(aiName(o.via)) : 'trên web'} · ${agoTxt(o.ago)}</div></div></div>`).join('');
-  return `<div class="small muted" style="margin-bottom:2px">ĐANG XUẤT BÁO CÁO (${busy.length})</div>${busy.map(jobLine).join('') || '<p class="small muted">Không có ai đang xuất — máy chủ rảnh.</p>'}
-    ${done.length ? `<div class="small muted" style="margin:10px 0 2px">VỪA XONG</div>${done.map(jobLine).join('')}` : ''}
-    <div class="small muted" style="margin:10px 0 2px">ĐANG ONLINE (${TEAM.online.length})</div>${on || '<p class="small muted">—</p>'}`;
+  return `<div class="eyebrow">Đang xuất báo cáo · ${busy.length}</div><div>${busy.map(jobLine).join('') || '<p class="small muted" style="margin:6px 0 0">Không có ai đang xuất — máy chủ rảnh.</p>'}</div>
+    ${done.length ? `<div class="eyebrow" style="margin-top:6px">Vừa xong</div><div>${done.map(jobLine).join('')}</div>` : ''}
+    <div class="eyebrow" style="margin-top:6px">Đang online · ${TEAM.online.length}</div><div>${on || '<p class="small muted">—</p>'}</div>`;
 }
 $('#bTeam').onclick = async () => {
   await pollTeam();
   let iv = null;
-  await modal('Đang làm việc', `<div id="teamBox">${teamHtml()}</div>`, [['Đóng', 'btn', null]], {width: 480, onOpen: ov => {
+  await modal('Đang làm việc', `<div id="teamBox" class="col" style="gap:4px">${teamHtml()}</div>`, [['Đóng', 'btn', null]], {width: 480, onOpen: ov => {
     iv = setInterval(async () => { if (!document.body.contains(ov)){ clearInterval(iv); return; } await pollTeam(); const b = ov.querySelector('#teamBox'); if (b) b.innerHTML = teamHtml(); }, 5000); }});
   clearInterval(iv);
 };
@@ -497,8 +471,8 @@ async function changePw(){
 async function loadFields(){
   try {
     const d = await api('/excel/fields'); S.excel = d.excel; S.fields = d;
-    $('#syncChip').textContent = 'FILE TỔNG: ' + d.excel.file_name; $('#syncChip').style.color = '#6ee7a0';
-  } catch(e){ S.fields = null; $('#syncChip').textContent = e.message; $('#syncChip').style.background = '#2a1515'; $('#syncChip').style.color = '#fca5a5'; }
+    $('#syncTxt').textContent = 'FILE TỔNG · ' + d.excel.file_name; $('#syncChip').className = 'status-chip'; $('#syncChip').title = d.excel.file_name;
+  } catch(e){ S.fields = null; $('#syncTxt').textContent = e.message; $('#syncChip').className = 'status-chip is-err'; $('#syncChip').title = e.message; }
 }
 let DEF = null;   // mặc định của tôi (hoặc chung công ty) — web mở lên và AI xuất đều theo bản này
 async function loadPresets(){
@@ -914,18 +888,18 @@ function renderSide(){
   document.querySelectorAll('#rail button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
   if (S.tab === 'nguon'){
     const a = S.ana, c = a ? a.counts : null, photos = S.folders.reduce((x, f) => x + f.items.length, 0);
-    s.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between"><h2>Nguồn &amp; lọc</h2><button class="btn sm ghost" id="bGuide" style="color:#4aa3f5">Thứ tự thao tác</button></div>
+    s.innerHTML = `<div class="sect"><h2>Nguồn &amp; lọc</h2><button class="btn sm link" id="bGuide"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17h.01"/></svg>Thứ tự thao tác</button></div>
       <div class="card"><div class="h"><span class="step">1</span>FILE TỔNG &amp; avatar</div>
-        <button class="btn pri" id="bSync" style="justify-content:center">Đồng bộ từ máy chủ</button>
-        <div class="small muted">${S.excel ? `${esc(S.excel.file_name)} · ${(f.rows || 0).toLocaleString('vi-VN')} dòng<br>cập nhật ${fmtT(S.excel.updated_at)}` : 'Chưa có FILE TỔNG — báo quản trị đẩy lên.'}</div>
+        ${S.excel ? `<div class="fold"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--green-400)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M9 13l6 5M15 13l-6 5"/></svg><div><b title="${esc(S.excel.file_name)}">${esc(S.excel.file_name)}</b><span class="tiny muted">${(f.rows || 0).toLocaleString('vi-VN')} dòng · cập nhật ${fmtT(S.excel.updated_at)}</span></div></div>` : '<div class="callout is-warn"><div>Chưa có FILE TỔNG — báo quản trị đẩy lên.</div></div>'}
+        <button class="btn" id="bSync"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg>Đồng bộ từ máy chủ</button>
         <label class="f">Kênh<select class="inp" data-o="channel_filter">${opt(ALL.ch, o.channel_filter)}${(f ? f.channels : []).map(v => opt(v, o.channel_filter)).join('')}</select></label>
         <div class="g2"><label class="f">Tỉnh / thành<select class="inp" data-o="city_filter">${opt(ALL.city, o.city_filter)}${(f ? f.cities : []).map(v => opt(v, o.city_filter)).join('')}</select></label>
         <label class="f">Quận / huyện<select class="inp" data-o="district_filter">${opt(ALL.dist, o.district_filter)}${(f ? f.districts : []).map(v => opt(v, o.district_filter)).join('')}</select></label></div>
       </div>
       <div class="card"><div class="h"><span class="step">2</span>Thư mục ảnh</div>
-        <div class="drop" id="drop" role="button" tabindex="0"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#4aa3f5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2 2h10v10H3z"/><path d="M12 12v5M9.5 14.5 12 12l2.5 2.5"/></svg>
-          <b style="color:var(--text);font-weight:500">Kéo thả thư mục vào đây</b><span class="small">hoặc bấm để chọn — gồm cả thư mục con</span></div>
-        ${S.folders.map((x, i) => `<div class="fold"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9c9d2" stroke-width="2"><path d="M3 7h6l2 2h10v10H3z"/></svg><div><b>${esc(x.name)}</b><span class="tiny muted">${x.items.length} ảnh · ${fmtB(x.bytes)} · trên máy, chưa tải lên</span></div><button class="btn icon sm ghost" data-rmf="${i}" aria-label="Bỏ thư mục">×</button></div>`).join('')}
+        <div class="drop" id="drop" role="button" tabindex="0"><span class="di"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2 2h10v10H3z"/><path d="M12 12v5M9.5 14.5 12 12l2.5 2.5"/></svg></span>
+          <b>Kéo thả thư mục vào đây</b><span class="small">hoặc bấm để chọn — gồm cả thư mục con</span></div>
+        ${S.folders.map((x, i) => `<div class="fold"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--blue-400)" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7h6l2 2h10v10H3z"/></svg><div><b>${esc(x.name)}</b><span class="tiny muted">${x.items.length} ảnh · ${fmtB(x.bytes)} · trên máy, chưa tải lên</span></div><button class="btn icon sm ghost" data-rmf="${i}" aria-label="Bỏ thư mục">×</button></div>`).join('')}
         ${photos ? `<div class="g3"><div class="stat"><b>${a ? a.groups_all : '…'}</b><span>mã ảnh</span></div><div class="stat"><b class="ok">${c ? c.avatar : '…'}</b><span>có avatar</span></div><div class="stat"><b class="${c && (c.none + c.fuzzy) ? 'warn' : ''}">${c ? c.none + c.fuzzy : '…'}</b><span>lệch FILE TỔNG</span></div></div>
         <button class="btn" id="bDup" style="justify-content:center" title="So trên máy bạn: cùng ảnh dùng cho 2 điểm khác nhau, ảnh trùng, ảnh quá tối">Kiểm tra ảnh trùng / ảnh tối${S.dupResult ? ` · ${S.dupResult.cross ? '⚠️ ' + S.dupResult.cross + ' nhóm khác điểm' : 'không trùng khác điểm'}` : ''}</button>
         <button class="btn" id="bMiss" style="justify-content:center" title="So list điểm (FILE TỔNG theo bộ lọc / list bán hàng) với ảnh: điểm đủ ảnh, thiếu ảnh theo số màn">Kiểm tra thiếu ảnh${S.missResult ? ` · ${S.missResult.miss ? '⚠️ ' + S.missResult.miss + ' điểm thiếu' : 'đủ ảnh'}` : ''}</button>` : ''}
@@ -948,13 +922,13 @@ function renderSide(){
     const kinds = {default: 'web + AI dùng', builtin: 'Có sẵn', shared: 'Mẫu chung', mine: 'Mẫu của tôi'};
     s.innerHTML = `<h2>Mẫu slide</h2>
       <div class="g2">${S.presets.map(p => `<button class="pick ${p.id === S.presetId ? 'on' : ''}" data-preset="${esc(p.id)}"><span class="pv" style="${presetThumb(p)}"></span><b class="small">${esc(p.name)}</b><span class="tiny muted">${kinds[p.kind]}</span></button>`).join('')}</div>
-      <button class="btn" id="bSaveP" style="justify-content:center;border-style:dashed">Lưu bố cục hiện tại thành mẫu…</button>
+      <button class="btn" id="bSaveP" style="border-style:dashed">Lưu bố cục hiện tại thành mẫu…</button>
       <button class="btn" id="bAiDef" style="justify-content:center" title="Mở web lần sau và Gemini, Claude… xuất cho bạn đều dùng đúng mẫu, ảnh nền, màu chữ đang thấy ở đây">Đặt làm mặc định (web + AI)</button>
       ${S.me && ['admin', 'super_admin'].includes(S.me.role) ? '<button class="btn sm" id="bAiDefAll" style="justify-content:center" title="Ai chưa đặt mặc định riêng thì AI xuất theo bản này">Đặt làm mặc định chung (cả công ty)</button>' : ''}
       <div class="tiny muted" id="aiDefInfo" style="margin-top:-4px">${aiDefText()}</div>
       ${S.presets.find(p => p.id === S.presetId && p.kind === 'mine') ? `<button class="btn danger sm" id="bDelP">Xoá mẫu «${esc(S.presetName)}»</button>` : ''}
-      <div style="height:1px;background:var(--border)"></div>
-      <div style="display:flex;justify-content:space-between;align-items:center"><h2>Ảnh nền</h2><span class="small muted">${bgList().filter(b => b.path.startsWith('shared/')).length} chung · ${bgList().filter(b => !b.path.startsWith('shared/')).length} của tôi</span></div>
+      <div class="divider"></div>
+      <div class="sect"><h2>Ảnh nền</h2><span class="small muted">${bgList().filter(b => b.path.startsWith('shared/')).length} chung · ${bgList().filter(b => !b.path.startsWith('shared/')).length} của tôi</span></div>
       <div class="g2"><button class="pick ${S.bg ? '' : 'on'}" data-bg=""><span class="pv"></span><span class="tiny">Nền trắng</span></button>
         ${bgList().map(b => `<button class="pick ${S.bg === b.path ? 'on' : ''}" data-bg="${esc(b.path)}"><span class="pv" style="background-image:url('api/files/backgrounds/${enc(b.path)}')"></span><span class="tiny" style="display:flex;width:100%;justify-content:space-between"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.path.split('/').pop())}</span><span class="${b.path.startsWith('shared/') ? 'muted' : ''}" style="${b.path.startsWith('shared/') ? '' : 'color:var(--sel-t)'}">${b.path.startsWith('shared/') ? 'chung' : 'của tôi'}</span></span></button>`).join('')}</div>
       <button class="btn" id="bUpBg" style="justify-content:center">Tải ảnh nền của tôi lên…</button>
@@ -988,7 +962,7 @@ function renderSide(){
     return;
   } else if (S.tab === 'dau'){
     const fx = S.opts.fx;
-    s.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between"><h2>Đóng dấu lên ảnh</h2><label class="c small"><input type="checkbox" data-fx="use_timestamp" ${fx.use_timestamp ? 'checked' : ''}> Bật</label></div>
+    s.innerHTML = `<div class="sect"><h2>Đóng dấu lên ảnh</h2><label class="c small"><input type="checkbox" data-fx="use_timestamp" ${fx.use_timestamp ? 'checked' : ''}> Bật</label></div>
       <div class="card">
         <label class="f">Hiển thị<select class="inp" data-fx="display_mode">${['Ngày + Giờ', 'Chỉ ngày', 'Chỉ giờ'].map(v => opt(v, fx.display_mode)).join('')}</select></label>
         <div class="g2"><label class="f">Ngày<select class="inp" data-fx="date_format">${['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD', 'YYYY/MM/DD'].map(v => opt(v, fx.date_format)).join('')}</select></label>
@@ -1101,13 +1075,13 @@ function renderInsp(){
   if (n && !isFixed(n)){ p.innerHTML = exInspHtml(getEx(n)) + layers; bindInsp(); return; }
   if (!c){ p.innerHTML = `<h2>Slide</h2><p class="small muted" style="margin:0">Bấm một phần tử trên slide để chỉnh font, màu, vị trí. Thêm chữ, hình, logo ở tab <b>Thiết kế</b>.</p>${layers}`; bindInsp(); return; }
   const textEl = ['title', 'channel'].includes(n), info = n === 'info';
-  let h = `<div style="display:flex;align-items:center;justify-content:space-between"><h2>${EL_LABEL[n]}</h2><span class="tiny muted">đang chọn</span></div>`;
+  let h = `<div class="sect"><h2>${EL_LABEL[n]}</h2><span class="badge info"><span class="dot"></span>đang chọn</span></div>`;
   if (textEl || info){
     h += `<div class="card"><label class="f">Font<select class="inp" data-c="font">${opt('', c.font || '', 'Theo mẫu (' + (font.name || 'Arial') + ')')}${FONTS.map(f => opt(f, c.font || '')).join('')}</select></label>
       <div style="display:flex;gap:6px;align-items:end"><label class="f" style="width:70px">Cỡ<input class="inp" type="number" step="0.5" min="6" max="96" data-c="size" data-num="1" value="${c.size}"></label>
       <label class="f" style="width:70px">Nhỏ nhất<input class="inp" type="number" step="0.5" min="5" max="60" data-c="min_size" data-num="1" value="${c.min_size ?? 8}"></label>
-      <button class="btn icon" data-font="bold" aria-pressed="${font.bold !== false}" style="${font.bold !== false ? 'border-color:#2e9bff;background:var(--sel)' : ''};font-weight:700" aria-label="Đậm">B</button>
-      <button class="btn icon" data-font="italic" aria-pressed="${!!font.italic}" style="${font.italic ? 'border-color:#2e9bff;background:var(--sel)' : ''};font-style:italic" aria-label="Nghiêng">I</button></div>`;
+      <button class="btn icon" data-font="bold" aria-pressed="${font.bold !== false}" style="font-weight:700" aria-label="Đậm">B</button>
+      <button class="btn icon" data-font="italic" aria-pressed="${!!font.italic}" style="font-style:italic" aria-label="Nghiêng">I</button></div>`;
     if (textEl) h += `<div class="seg" style="align-self:flex-start">${['left', 'center', 'right'].map(a => `<button data-c-align="${a}" class="${(c.align || 'left') === a ? 'on' : ''}">${{left: 'Trái', center: 'Giữa', right: 'Phải'}[a]}</button>`).join('')}</div>`;
     if (info){
       h += colorRow('Màu chữ (giá trị; nhãn tự nhạt hơn)', font.color || '#000000', 'font.color', {auto: true});
@@ -1326,11 +1300,11 @@ function alignSel(kind){
 }
 function alignHtml(n){
   const b = (k, l, t) => `<button data-al="${k}" title="${t}">${l}</button>`;
-  return `<div class="card" style="gap:5px"><div class="small muted">Căn ${n > 1 ? 'các phần tử đã chọn' : 'theo slide'}</div><div class="al">${b('l', 'Trái', 'Căn trái')}${b('c', 'Giữa ↔', 'Căn giữa ngang')}${b('r', 'Phải', 'Căn phải')}${n > 2 ? b('dh', 'Đều ↔', 'Chia đều ngang') : '<span></span>'}${b('t', 'Trên', 'Căn trên')}${b('m', 'Giữa ↕', 'Căn giữa dọc')}${b('b', 'Dưới', 'Căn dưới')}${n > 2 ? b('dv', 'Đều ↕', 'Chia đều dọc') : '<span></span>'}</div></div>`;
+  return `<div class="card" style="gap:8px"><div class="eyebrow">Căn ${n > 1 ? 'các phần tử đã chọn' : 'theo slide'}</div><div class="al">${b('l', 'Trái', 'Căn trái')}${b('c', 'Giữa ↔', 'Căn giữa ngang')}${b('r', 'Phải', 'Căn phải')}${n > 2 ? b('dh', 'Đều ↔', 'Chia đều ngang') : '<span></span>'}${b('t', 'Trên', 'Căn trên')}${b('m', 'Giữa ↕', 'Căn giữa dọc')}${b('b', 'Dưới', 'Căn dưới')}${n > 2 ? b('dv', 'Đều ↕', 'Chia đều dọc') : '<span></span>'}</div></div>`;
 }
 function layersHtml(){
   const ord = drawOrder(), sels = selIds();
-  return `<div class="card" style="gap:2px"><div class="small muted" style="margin-bottom:4px;display:flex"><span style="flex:1">Lớp — trên cùng ở đầu</span><span class="tiny">${ord.length}</span></div>${[...ord].reverse().map(id => {
+  return `<div class="card" style="gap:2px"><div class="sect" style="margin-bottom:4px"><span class="eyebrow">Lớp · trên cùng ở đầu</span><span class="badge">${ord.length}</span></div>${[...ord].reverse().map(id => {
     const e = getEx(id);
     return `<div class="layer ${sels.includes(id) ? 'on' : ''}" data-layer="${esc(id)}"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(elLabel(id))}${isFixed(id) ? ' <span class="tiny muted">· khối</span>' : ''}${e && e.locked ? ' <span class="tiny muted">· khoá</span>' : ''}</span>
       <button class="btn icon sm ghost" data-up="${esc(id)}" title="Lên một lớp" aria-label="Lên một lớp">↑</button><button class="btn icon sm ghost" data-down="${esc(id)}" title="Xuống một lớp" aria-label="Xuống một lớp">↓</button>
@@ -1339,8 +1313,8 @@ function layersHtml(){
 // ── bảng thuộc tính phần tử tự do ──
 function exInspHtml(e){
   const t = e.type, num = (k, l, mn, mx, stp) => `<label class="f">${l}<input class="inp" type="number" min="${mn}" max="${mx}" step="${stp}" data-e="${k}" data-num="1" value="${e[k] ?? ''}"></label>`;
-  const tog = (k, l, st) => `<button class="btn icon" data-etog="${k}" aria-pressed="${!!e[k]}" style="${e[k] ? 'border-color:#2e9bff;background:var(--sel);' : ''}${st}" aria-label="${l}" title="${l}">${l[0]}</button>`;
-  let h = `<div style="display:flex;align-items:center;gap:6px"><h2 style="flex:1">${esc(EX_LABEL[t])}</h2><span class="tiny muted">đang chọn</span></div>
+  const tog = (k, l, st) => `<button class="btn icon" data-etog="${k}" aria-pressed="${!!e[k]}" style="${st}" aria-label="${l}" title="${l}">${l[0]}</button>`;
+  let h = `<div class="sect"><h2>${esc(EX_LABEL[t])}</h2><span class="badge info"><span class="dot"></span>đang chọn</span></div>
     <div style="display:flex;gap:5px;flex-wrap:wrap"><button class="btn sm" data-act="dup" title="Ctrl+D">Nhân bản</button><button class="btn sm" data-act="lock">${e.locked ? 'Mở khoá' : 'Khoá'}</button><button class="btn sm" data-act="front" title="Ctrl+]">Lên trên cùng</button><button class="btn sm" data-act="back" title="Ctrl+[">Xuống dưới cùng</button><button class="btn sm danger" data-act="del" title="Delete">Xoá</button></div>`;
   if (t === 'text'){
     h += `<div class="card"><label class="f">Nội dung (Enter xuống dòng)<textarea class="inp" data-e="text" rows="3">${esc(e.text)}</textarea></label>
@@ -1574,26 +1548,35 @@ async function apiKeysDlg(){
   let d; try { d = await api('/me/keys'); } catch(e){ return toast(e.message); }
   const live = d.keys.filter(k => !k.revoked);
   const base = location.origin + location.pathname.replace(/\/[^/]*$/, '');
-  const rows = live.length ? live.map(k => `<div style="display:flex;gap:10px;align-items:center;padding:8px 10px;background:var(--input);border-radius:9px">
+  const SHOW = 3;
+  const rows = live.length ? live.map((k, i) => `<div class="list-item${i >= SHOW ? ' k-more hidden' : ''}" style="align-items:center;padding:10px 12px">
       <div style="flex:1;min-width:0"><b>${esc(k.name)}</b> <span class="tiny muted" style="font-family:monospace">${esc(k.prefix)}</span>
       <div class="tiny muted">Tạo ${fmtT(k.created_at)} · ${k.last_used ? 'dùng lần cuối ' + fmtT(k.last_used) : 'chưa dùng'}</div></div>
       <button class="btn danger sm" data-revoke="${k.id}" data-name="${esc(k.name)}">Thu hồi</button></div>`).join('')
-    : '<p class="small muted" style="margin:0">Chưa có khoá nào.</p>';
-  const r = await modal('Khoá API cho AI agent', `<p class="small" style="margin:0">Khoá cho AI agent (Claude, Muse…) <b>xuất báo cáo thay bạn</b>: đọc FILE TỔNG, mẫu, ảnh nền, tải ảnh và tải PPTX về. Khoá không vào được trang quản trị, không đổi được mật khẩu.</p>
+      + (live.length > SHOW ? `<button class="btn sm ghost" id="kMore" style="align-self:flex-start">Xem thêm ${live.length - SHOW} khoá / kết nối</button>` : '')
+    : '<p class="small muted" style="margin:0">Chưa có khoá hay kết nối nào.</p>';
+  const r = await modal('Khoá API cho AI agent', `<div class="card" style="gap:8px;border-color:var(--accent-border)">
+      <div style="display:flex;align-items:center;gap:12px"><img src="static/mcp-icon.png" alt="" width="40" height="40" style="flex-shrink:0">
+        <div style="flex:1;min-width:0"><div class="eyebrow">Máy chủ MCP</div>
+        <div class="small"><b>Gemini, Claude web, ChatGPT… (không cần khoá):</b> thêm máy chủ MCP / Connector với URL</div></div></div>
+      <div style="display:flex;gap:8px"><input class="inp" id="kMcp" readonly value="${esc(base)}/mcp" style="flex:1;font-family:monospace"><button class="btn pri" id="kCopy">Chép URL</button></div>
+      <span class="tiny muted">Ứng dụng AI mở trang đăng nhập AutoPPTX → bấm Cho phép. Gửi AI link thư mục ảnh Google Drive / OneDrive (chia sẻ «Bất kỳ ai có liên kết») để xuất báo cáo. Kết nối hiện bên dưới với tên «… (kết nối)».
+        Ô <b>Icon</b> khi tạo connector: <a href="static/mcp-icon.png" download="AutoPPTX-icon.png">tải logo AutoPPTX</a>.</span></div>
+    <p class="small" style="margin:0">Khoá cho AI agent (Claude, Muse…) <b>xuất báo cáo thay bạn</b>: đọc FILE TỔNG, mẫu, ảnh nền, tải ảnh và tải PPTX về. Khoá không vào được trang quản trị, không đổi được mật khẩu.</p>
+    <div class="eyebrow">Khoá &amp; kết nối đang dùng${live.length ? ` <span class="badge">${live.length}</span>` : ''}</div>
     <div style="display:flex;flex-direction:column;gap:6px">${rows}</div>
-    <div style="display:flex;gap:8px"><input class="inp" id="kName" placeholder="Tên khoá, vd «Claude máy Tài»" style="flex:1"><button class="btn pri" id="kNew">Tạo khoá</button></div>
-    <div class="small" style="padding:10px;border:1px solid var(--line,#333);border-radius:8px">
-      <b>Gemini, Claude web, ChatGPT… (không cần khoá):</b> thêm máy chủ MCP / Connector với URL
-      <code id="kMcp" style="user-select:all">${esc(base)}/mcp</code> <button class="btn sm" id="kCopy">Chép</button><br>
-      <span class="tiny muted">Ứng dụng AI mở trang đăng nhập AutoPPTX → bấm Cho phép. Gửi AI link thư mục ảnh Google Drive / OneDrive (chia sẻ «Bất kỳ ai có liên kết») để xuất báo cáo. Kết nối hiện trong danh sách trên với tên «… (kết nối)».</span></div>
+    <div style="display:flex;gap:8px"><input class="inp" id="kName" placeholder="Tên khoá, vd «Claude máy Tài»" style="flex:1"><button class="btn" id="kNew">Tạo khoá</button></div>
     <details class="small"><summary style="cursor:pointer">Cách cho agent dùng</summary><div class="tiny" style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
       <span>• Hướng dẫn cho agent: <a href="${esc(base)}/api/agent" target="_blank" rel="noopener">${esc(base)}/api/agent</a> · OpenAPI: <a href="${esc(base)}/api/openapi.json" target="_blank" rel="noopener">openapi.json</a></span>
       <span>• Gọi API: header <code>Authorization: Bearer apk_…</code></span>
       <span>• Claude Desktop / Claude Code: dùng MCP <code>autopptx_mcp.py</code> (trong mã nguồn, thư mục <code>mcp/</code>), đặt biến <code>AUTOPPTX_API_KEY</code>.</span></div></details>`,
     [['Đóng', 'btn', null]], {width: 620, onOpen: ov => {
       ov.querySelector('#kCopy').onclick = async () => {
-        try { await navigator.clipboard.writeText(ov.querySelector('#kMcp').textContent); toast('Đã chép URL MCP.'); }
-        catch(e){ toast('Chọn và chép URL bằng tay.'); } };
+        const i = ov.querySelector('#kMcp');
+        try { await navigator.clipboard.writeText(i.value); toast('Đã chép URL MCP.'); }
+        catch(e){ i.select(); document.execCommand('copy'); toast('Đã chép URL MCP.'); } };
+      const more = ov.querySelector('#kMore');
+      if (more) more.onclick = () => { ov.querySelectorAll('.k-more').forEach(x => x.classList.remove('hidden')); more.remove(); };
       ov.querySelectorAll('[data-revoke]').forEach(b => b.onclick = async () => {
         if (!(await modal('Thu hồi khoá', `Thu hồi khoá «${esc(b.dataset.name)}»? Agent đang dùng khoá này sẽ mất quyền ngay.`, [['Huỷ', 'btn', false], ['Thu hồi', 'btn danger', true]]))) return;
         try { await api('/me/keys/' + b.dataset.revoke, {method: 'DELETE'}); toast('Đã thu hồi khoá.'); } catch(e){ toast(e.message); }
@@ -1621,22 +1604,26 @@ $('#bExport').onclick = () => {
   const a = S.ana, c = a.counts, miss = S.groups.filter(g => !g.avatar && S.opts.visible.avatar).map(g => g.code), none = S.groups.filter(g => g.kind === 'none').map(g => g.code);
   const files = S.groups.flatMap(g => g.files), bytes = files.reduce((x, r) => x + (S.files.get(r)?.size || 0), 0);
   const title = (S.presetName || 'Report').replace(/[^\p{L}\p{N} _.-]+/gu, ' ').trim() + '_' + new Date().toLocaleDateString('sv-SE');
-  modal('Xuất trên máy chủ', `<div class="small muted">${a.groups.length} nhóm · ${files.length} ảnh · ${fmtB(bytes)} · mẫu ${esc(S.presetName || 'riêng')} · ${esc(S.opts.channel_filter)}</div>
-    <label class="f">Tên file<input class="inp" id="xTitle" value="${esc(title)}"></label>
-    <div class="seg" role="radiogroup" aria-label="Xuất ra" style="align-self:flex-start"><button data-out="pptx" class="on">Báo cáo PPTX</button><button data-out="images">Chỉ ảnh đã đóng dấu (ZIP)</button></div>
-    <span class="tiny muted" id="xOutHint">Slide đầy đủ: ảnh, avatar, bảng thông tin.</span>
-    ${none.length ? `<div class="small warn">${none.length} mã ảnh không có trong FILE TỔNG: ${none.slice(0, 20).map(esc).join(', ')}${none.length > 20 ? '…' : ''} — slide vẫn xuất, bảng thông tin để trống.</div>` : '<div class="small ok">Mọi mã ảnh đều có trong FILE TỔNG.</div>'}
-    ${miss.length ? `<div class="small warn">${miss.length} mã thiếu avatar: ${miss.slice(0, 20).map(esc).join(', ')}${miss.length > 20 ? '…' : ''}</div>` : ''}
-    <div class="card" style="gap:6px">
+  const codes = l => `<span class="codes">${l.slice(0, 20).map(esc).join(', ')}${l.length > 20 ? ` … +${l.length - 20}` : ''}</span>`;
+  const IC = d => `<span class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg></span>`;
+  modal('Xuất trên máy chủ', `<div class="facts"><span class="fact"><b>${a.groups.length}</b> nhóm</span><span class="fact"><b>${files.length}</b> ảnh</span><span class="fact"><b>${fmtB(bytes)}</b></span><span class="fact">mẫu <b>${esc(S.presetName || 'riêng')}</b></span><span class="fact"><b>${esc(S.opts.channel_filter)}</b></span></div>
+    <label class="f">Tên file<input class="inp" id="xTitle" value="${esc(title)}" style="height:36px;font-size:13px"></label>
+    <div class="col" style="gap:6px"><span class="eyebrow">Xuất ra</span>
+    <div class="opt-tiles" role="radiogroup" aria-label="Xuất ra">
+      <button class="opt-tile on" data-out="pptx" role="radio" aria-checked="true">${IC('<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/>')}<div><b>Báo cáo PPTX</b><span>Slide đầy đủ: ảnh, avatar, bảng thông tin.</span></div></button>
+      <button class="opt-tile" data-out="images" role="radio" aria-checked="false">${IC('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>')}<div><b>Chỉ ảnh đã đóng dấu</b><span>File ZIP — ảnh gốc giữ độ phân giải, in ngày giờ / địa chỉ, xếp thư mục theo mã.</span></div></button>
+    </div></div>
+    ${none.length ? `<div class="callout is-warn"><div><span class="cl-t">${none.length} mã ảnh không có trong FILE TỔNG</span>— slide vẫn xuất, bảng thông tin để trống.<br>${codes(none)}</div></div>` : '<div class="callout is-ok"><div>Mọi mã ảnh đều có trong FILE TỔNG.</div></div>'}
+    ${miss.length ? `<div class="callout is-warn"><div><span class="cl-t">${miss.length} mã thiếu avatar</span><br>${codes(miss)}</div></div>` : ''}
+    <div class="card" style="gap:10px;padding:14px">
       <label class="c"><input type="checkbox" id="xTs" ${S.opts.fx.use_timestamp ? 'checked' : ''}> Đóng ngày giờ lên ảnh</label>
-      <label class="c"><input type="checkbox" id="xLoc" ${S.opts.fx.stamp_location ? 'checked' : ''}> In địa điểm theo GPS của ảnh (đường · phường · quận · tỉnh)</label>
-      <span class="tiny muted" id="xGps">Đang kiểm tra GPS trong ảnh…</span>
+      <label class="c"><input type="checkbox" id="xLoc" ${S.opts.fx.stamp_location ? 'checked' : ''}> In địa điểm theo GPS của ảnh <span class="muted">(đường · phường · quận · tỉnh)</span></label>
+      <span class="tiny muted" id="xGps" style="padding-left:24px">Đang kiểm tra GPS trong ảnh…</span>
     </div>`,
     [['Huỷ', 'btn', null], ['Tải ảnh lên & xuất', 'btn pri', ov => ({title: ov.querySelector('#xTitle').value.trim() || title, output: ov.querySelector('[data-out].on').dataset.out})]],
-    {onOpen: ov => {
+    {width: 620, onOpen: ov => {
       const fx = S.opts.fx;
-      ov.querySelectorAll('[data-out]').forEach(b => b.onclick = () => { ov.querySelectorAll('[data-out]').forEach(x => x.classList.toggle('on', x === b));
-        ov.querySelector('#xOutHint').textContent = b.dataset.out === 'images' ? 'Ảnh gốc giữ nguyên độ phân giải, in ngày giờ / địa chỉ theo tab Dấu, xếp vào thư mục theo mã — không làm slide.' : 'Slide đầy đủ: ảnh, avatar, bảng thông tin.'; });
+      ov.querySelectorAll('[data-out]').forEach(b => b.onclick = () => ov.querySelectorAll('[data-out]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }));
       ov.querySelector('#xTs').onchange = e => { fx.use_timestamp = e.target.checked; saveDraft(); renderSlide(); if (S.tab === 'dau') renderSide(); };
       ov.querySelector('#xLoc').onchange = e => { fx.stamp_location = e.target.checked; saveDraft(); if (S.tab === 'dau') renderSide(); };
       countGps(files).then(([n, jpg]) => {
@@ -1664,12 +1651,12 @@ async function countGps(rels){
 }
 function runExport(title, files, output = 'pptx'){
   const ov = document.createElement('div'); ov.className = 'ovl';
-  ov.innerHTML = `<div class="dlg"><div class="hd2"><div style="flex:1"><h2 style="margin:0;font-size:17px">${output === 'images' ? 'Xuất ảnh đã đóng dấu' : 'Xuất PPTX trên máy chủ'}</h2><span class="small muted">${esc(title)}</span></div><button class="btn icon ghost" id="xMin" aria-label="Thu nhỏ, xuất tiếp ở nền">—</button></div>
-    <div class="bd" id="xSteps"></div><div class="ft"><span class="small muted" style="flex:1;min-width:220px">Có thể thu nhỏ hộp này. Kết quả giữ 1 ngày trong «Lần xuất».</span><button class="btn danger" id="xCancel">Huỷ xuất</button><button class="btn pri" id="xClose" disabled>Đóng</button></div></div>`;
+  ov.innerHTML = `<div class="dlg" style="width:min(560px,100%)"><div class="hd2"><div class="grow"><h2>${output === 'images' ? 'Xuất ảnh đã đóng dấu' : 'Xuất PPTX trên máy chủ'}</h2><span class="sub ellip">${esc(title)}</span></div><button class="btn icon ghost x" id="xMin" aria-label="Thu nhỏ, xuất tiếp ở nền" title="Thu nhỏ — xuất tiếp ở nền"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></button></div>
+    <div class="bd" id="xSteps" style="gap:10px"></div><div class="ft"><span class="small muted" style="margin-right:auto;flex:1;min-width:200px">Có thể thu nhỏ hộp này. Kết quả giữ 1 ngày trong «Lần xuất».</span><button class="btn danger" id="xCancel">Huỷ xuất</button><button class="btn pri" id="xClose" disabled>Đóng</button></div></div>`;
   document.body.appendChild(ov);
   const st = [{t: 'Đối chiếu ảnh với FILE TỔNG', s: 'done', d: `${S.groups.length} mã · ${S.ana.counts.none} không có trong FILE TỔNG · ${S.groups.filter(g => !g.avatar).length} thiếu avatar`},
     {t: 'Tải ảnh lên máy chủ', s: 'run', d: 'Đang chuẩn bị…', p: 0}, {t: output === 'images' ? 'Đóng dấu ảnh trên máy chủ' : 'Dựng slide trên máy chủ', s: 'wait', d: 'Chờ'}, {t: 'Tải kết quả về', s: 'wait', d: ''}];
-  const paint = () => { $('#xSteps').innerHTML = st.map((x, i) => `<div class="stp ${x.s}"><span class="b">${x.s === 'done' ? '✓' : i + 1}</span><div style="flex:1;display:flex;flex-direction:column;gap:6px;padding-bottom:6px"><span class="t">${esc(x.t)}</span><span class="small muted">${x.html || esc(x.d)}</span>${x.p !== undefined && x.s === 'run' ? `<div class="bar"><i style="width:${(x.p * 100).toFixed(1)}%"></i></div>` : ''}</div></div>`).join(''); };
+  const paint = () => { $('#xSteps').innerHTML = st.map((x, i) => `<div class="stp ${x.s}"><span class="b">${x.s === 'done' ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>' : i + 1}</span><div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;padding-bottom:10px"><span class="t">${esc(x.t)}</span><span class="small muted">${x.html || esc(x.d)}</span>${x.p !== undefined && x.s === 'run' ? `<div class="bar"><i style="width:${(x.p * 100).toFixed(1)}%"></i></div>` : ''}</div></div>`).join(''); };
   paint();
   let stop = false, jid = null;
   exporting = {show: () => ov.classList.remove('hidden')};
@@ -1711,10 +1698,10 @@ async function jobsDlg(){
   const ST = {uploading: 'Đang tải ảnh', queued: 'Đang chờ', running: 'Đang xuất', done: 'Xong', failed: 'Lỗi', cancelled: 'Đã huỷ'};
   const admin = ['admin', 'super_admin'].includes(S.me.role), fin = d.jobs.filter(j => ['done', 'failed', 'cancelled'].includes(j.state));
   const finBytes = fin.reduce((a, j) => a + (j.disk || 0), 0), allBytes = d.jobs.reduce((a, j) => a + (j.disk || 0), 0);
-  const row = j => `<div style="display:flex;gap:10px;padding:10px;background:var(--input);border-radius:9px;align-items:flex-start"><div style="flex:1;min-width:0"><b>${esc(j.title)}</b><div class="tiny muted">${fmtT(j.created_at)} · ${j.photos} ảnh · ${ST[j.state] || j.state} · chiếm ${fmtB(j.disk || 0)}${j.state !== 'done' ? ' · ' + esc(j.msg) : ''}</div>
+  const row = j => `<div class="list-item"><div style="flex:1;min-width:0"><b>${esc(j.title)}</b><div class="tiny muted">${fmtT(j.created_at)} · ${j.photos} ảnh · ${ST[j.state] || j.state} · chiếm ${fmtB(j.disk || 0)}${j.state !== 'done' ? ' · ' + esc(j.msg) : ''}</div>
     ${j.state === 'done' ? `<div class="small">${(j.files || []).map(f => `<a href="api/jobs/${j.id}/files/${encodeURIComponent(f.name)}">${esc(f.name)}</a> <span class="muted">(${fmtB(f.size)})</span>`).join('<br>')}</div>` : ''}</div>
     ${['queued', 'running'].includes(j.state) ? '' : `<button class="btn sm danger" data-deljob="${j.id}" data-t="${esc(j.title)}" title="Xoá hẳn file của lần xuất này khỏi máy chủ">Xoá</button>`}</div>`;
-  const body = (d.jobs.length ? d.jobs.map(row).join('') : '<p class="muted">Chưa xuất lần nào.</p>') +
+  const body = (d.jobs.length ? '<div class="row-list">' + d.jobs.map(row).join('') + '</div>' : '<p class="muted">Chưa xuất lần nào.</p>') +
     `<p class="tiny muted" style="margin:0">Lần xuất của bạn đang chiếm ${fmtB(allBytes)} trên máy chủ. File kết quả tự xoá sau 1 ngày — tải về máy sớm, xoá ngay khi không cần để máy chủ không đầy.</p>` +
     (admin ? '<div id="storBox" class="tiny muted">Đang đọc dung lượng máy chủ…</div>' : '');
   const btns = [['Đóng', 'btn', null]];
@@ -1773,7 +1760,7 @@ async function renderLoginDownloads(){
 async function downloadsDlg(){
   const d = await loadDownloads();
   if (!d.files.length) return toast('Chưa có bản cài ứng dụng trên máy chủ.');
-  const rows = d.files.map(f => `<a href="${f.url}" download style="display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(--input);border-radius:7px;color:var(--text);text-decoration:none">${OS_SVG[f.os === 'windows' ? 'windows' : 'mac']}<span style="flex:1;display:flex;flex-direction:column"><b>${esc(f.label)}${(f.os === 'windows' ? myOS === 'windows' : myOS === 'mac' && f.os === 'mac') ? ' <span class="tiny ok">· máy này</span>' : ''}</b><span class="tiny muted">${esc(f.hint)} · ${esc(f.name)}</span></span><span class="small muted">${dlSize(f)}</span></a>`).join('');
+  const rows = d.files.map(f => `<a href="${f.url}" download class="list-item" style="align-items:center;padding:10px 12px">${OS_SVG[f.os === 'windows' ? 'windows' : 'mac']}<span style="flex:1;display:flex;flex-direction:column"><b>${esc(f.label)}${(f.os === 'windows' ? myOS === 'windows' : myOS === 'mac' && f.os === 'mac') ? ' <span class="tiny ok">· máy này</span>' : ''}</b><span class="tiny muted">${esc(f.hint)} · ${esc(f.name)}</span></span><span class="small muted">${dlSize(f)}</span></a>`).join('');
   modal('Tải ứng dụng máy tính' + (d.version ? ' · v' + d.version : ''), `<p class="small muted" style="margin:0">Bản cài AutoPPTX Studio cho máy tính — đăng nhập bằng cùng tài khoản này.${d.notes ? '<br>' + esc(d.notes) : ''}</p>${rows}`, [['Đóng', 'btn', null]]);
 }
 
