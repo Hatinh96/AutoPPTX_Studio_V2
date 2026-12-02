@@ -453,8 +453,8 @@ async function enter(u){
     for (const k of ['channel_filter', 'city_filter', 'district_filter']) if (d.opts[k]) S.opts[k] = d.opts[k];
     saveDraft();
   } else if (useDraft){ S.presetId = d.presetId; S.presetName = d.presetName; S.layout = d.layout; S.opts = d.opts; S.bg = d.bg || ''; S.base = null;
-    // bản nháp cũ (trước 05/11) tắt địa điểm mặc định → bật lại 1 lần như app
-    const fx = S.opts.fx; if (fx && !fx._loc_web_v1){ fx.stamp_location = true; fx._loc_web_v1 = true; }
+    // mặc định không đóng ngày giờ / địa chỉ (02/12) — giữ đúng lựa chọn trong bản nháp
+    const fx = S.opts.fx; if (fx && !fx._loc_web_v1){ fx._loc_web_v1 = true; }
     S.sels = S.sel ? [S.sel] : []; S.dirty = true;
     if (DEF && d.presetId !== 'default') setTimeout(() => toast('Đang mở bố cục bạn chỉnh dở. Muốn về mặc định: chọn «' + (DEF.scope === 'company' ? 'Mặc định công ty' : 'Mặc định của tôi') + '» ở tab Mẫu.'), 800); }
   else await applyPreset(DEF ? 'default' : (S.presets.find(p => p.id === 'builtin:Báo cáo')?.id || S.presets[0].id), true);
@@ -490,8 +490,8 @@ async function applyPreset(id, silent){
   S.layout = deep(data.layout || {}); S.opts = Object.assign(defaultOpts(), deep(data.opts || {}));
   S.opts.visible = Object.assign({image: true, avatar: true, title: true, info: true, channel: true}, S.opts.visible || {});
   S.opts.fx = Object.assign(defaultFx(), S.opts.fx || {});
-  // mẫu lưu từ app / mẫu có sẵn để địa điểm tắt → web bật mặc định (mẫu lưu từ web giữ nguyên lựa chọn)
-  if (!(data.opts && data.opts.fx && data.opts.fx._loc_web_v1)){ S.opts.fx.stamp_location = true; S.opts.fx._loc_web_v1 = true; }
+  // mẫu nào cũng giữ nguyên lựa chọn đóng dấu (mặc định tắt ngày giờ / địa chỉ — 02/12)
+  if (!(data.opts && data.opts.fx && data.opts.fx._loc_web_v1)){ S.opts.fx._loc_web_v1 = true; }
   S.opts.qty_show = Object.assign({LCD: true, DP: true, DS: true, GP: true}, S.opts.qty_show || {});
   if (silent === 'keepfilters') Object.assign(S.opts, keep);
   if (id === 'default' && DEF){ S.bg = DEF.default.background || ''; S.presetName = DEF.scope === 'company' ? 'Mặc định công ty' : 'Mặc định của tôi'; }
@@ -499,8 +499,8 @@ async function applyPreset(id, silent){
 }
 function defaultOpts(){ return {n_per_slide: 0, slides_per_file: 0, ar_label: '4:3', slide_size: '16:9', channel_filter: ALL.ch, city_filter: ALL.city, district_filter: ALL.dist,
   sort_mode: 'city', pad_blank_slides: false, channel_enabled: true, channel_template: 'Report {channel} 2026', write_checklist: true, store_index: true, slide_style: 'report', scan_subfolders: true}; }
-function defaultFx(){ return {use_timestamp: true, font_scale: 3.5, text_color: '#FF9900', position: 'bottom_right', add_background: true, display_mode: 'Ngày + Giờ',
-  date_format: 'DD/MM/YYYY', time_format: '24h', use_exif: true, stamp_location: true, minimap: false, dashboard: true, _loc_web_v1: true}; }
+function defaultFx(){ return {use_timestamp: false, font_scale: 3.5, text_color: '#FF9900', position: 'bottom_right', add_background: true, display_mode: 'Ngày + Giờ',
+  date_format: 'DD/MM/YYYY', time_format: '24h', use_exif: true, stamp_location: false, minimap: false, dashboard: true, _loc_web_v1: true}; }
 
 // ═══════════════════════ ảnh: chọn thư mục, kéo thả, thumbnail, EXIF ═══════════════════════
 function addFiles(list, rootName){

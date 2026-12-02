@@ -37,7 +37,7 @@ GEO_CACHE_PATH = os.path.join(CONFIG_DIR, "geocode_cache.json")
 OSM_UA = "AutoPPTXStudio/2.0 (desktop; sales report)"
 
 DEFAULT_FX = {
-    'use_timestamp': True,
+    'use_timestamp': False,        # mặc định KHÔNG đóng ngày giờ / địa chỉ — người dùng tự bật khi cần
     'font_scale': 3.5,
     'text_color': '#FF9900',
     'position': 'bottom_right',

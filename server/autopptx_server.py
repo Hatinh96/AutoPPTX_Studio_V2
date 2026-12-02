@@ -77,6 +77,7 @@ ACCEL_JOBS = os.environ.get('AP_ACCEL_JOBS', '').strip()       # vd /pptx-jobs/
 # Xuất PPTX trên máy chủ (bản web)
 JOB_MAX_GB = float(os.environ.get('AP_JOB_MAX_GB', '4'))       # tối đa ảnh 1 lần xuất
 JOB_KEEP_HOURS = float(os.environ.get('AP_JOB_KEEP_HOURS', '24'))
+JOB_WORKERS = max(1, int(os.environ.get('AP_JOB_WORKERS', '2')))   # số báo cáo xuất cùng lúc; còn lại xếp hàng
 DISK_RESERVE_GB = float(os.environ.get('AP_DISK_RESERVE_GB', '5'))
 RENDER_PY = os.environ.get('AP_RENDER_PYTHON') or sys.executable
 URL_PREFIX = os.environ.get('AP_URL_PREFIX', '').strip().rstrip('/')
@@ -602,7 +603,7 @@ def _finish_job(con, jid, st, rc):
 
 
 def job_worker():
-    """Chạy lần lượt từng job (1 lúc 1 job) trong tiến trình con."""
+    """Lấy job đang chờ lâu nhất, chạy trong tiến trình con. Có JOB_WORKERS luồng như vầy chạy song song."""
     import subprocess
     render = os.path.join(HERE, 'render_job.py')
     while True:
@@ -612,18 +613,19 @@ def job_worker():
             time.sleep(5)
             continue
         try:
-            row = con.execute("SELECT id FROM jobs WHERE state='queued' "
-                              'ORDER BY created_ts LIMIT 1').fetchone()
+            with _write_lock:          # nhiều luồng cùng lấy việc: chọn + đánh dấu phải liền nhau
+                row = con.execute("SELECT id FROM jobs WHERE state='queued' "
+                                  'ORDER BY created_ts LIMIT 1').fetchone()
+                if row:
+                    con.execute("UPDATE jobs SET state='running', msg='Đang chuẩn bị…' "
+                                "WHERE id=? AND state='queued'", (row['id'],))
+                    con.commit()
             if not row:
                 con.close()
-                _job_wake.wait(5)
+                _job_wake.wait(2)
                 _job_wake.clear()
                 continue
             jid = row['id']
-            with _write_lock:
-                con.execute("UPDATE jobs SET state='running', msg='Đang chuẩn bị…' WHERE id=?",
-                            (jid,))
-                con.commit()
             d = job_dir(jid)
             with open(os.path.join(d, 'render.log'), 'w', encoding='utf-8') as logf:
                 p = subprocess.Popen([RENDER_PY, render, d], stdout=logf, stderr=subprocess.STDOUT,
@@ -3288,7 +3290,8 @@ class Handler(BaseHTTPRequestHandler):
                 ahead = queue_ahead(con, jid)
                 if ahead:
                     who = ', '.join(dict.fromkeys(ahead))
-                    out['msg'] = f'Đang chờ: còn {len(ahead)} báo cáo phía trước ({who}).'
+                    out['msg'] = (f'Đang chờ: còn {len(ahead)} báo cáo phía trước ({who}). '
+                                  f'Máy chủ xuất {JOB_WORKERS} báo cáo một lúc — không cần bấm xuất lại.')
                     out['queue_ahead'] = ahead
             return self.send_json({'ok': True, 'job': out})
         if sub == '/settings' and m == 'GET':
@@ -4973,7 +4976,7 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         for k, v in (settings or {}).items():
             if k.startswith('fx.'):
                 fx[k[3:]] = v
-        return {'date_time': bool(fx.get('use_timestamp', True)), 'location_gps': bool(fx.get('stamp_location')),
+        return {'date_time': bool(fx.get('use_timestamp', False)), 'location_gps': bool(fx.get('stamp_location')),
                 'date_from_exif': bool(fx.get('use_exif', True)), 'position': fx.get('position', 'bottom_right')}
 
     def mt_save_default(self, a):
@@ -5281,7 +5284,8 @@ def main(argv):
     init_db()
     recover_jobs()
     threading.Thread(target=warm_sources, daemon=True, name='warm').start()
-    threading.Thread(target=job_worker, daemon=True, name='job-worker').start()
+    for i in range(JOB_WORKERS):
+        threading.Thread(target=job_worker, daemon=True, name=f'job-worker-{i + 1}').start()
     threading.Thread(target=job_janitor, daemon=True, name='job-janitor').start()
     srv = ThreadingHTTPServer((BIND, PORT), Handler)
     srv.daemon_threads = True
