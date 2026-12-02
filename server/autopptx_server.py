@@ -2077,6 +2077,23 @@ def design_image_ok(rel, uid, shared_only=False):
     return rel if os.path.isfile(store_path('backgrounds', rel)) else None
 
 
+def fields_note(fr):
+    """Báo cáo điền ô của một lần xuất + lời dặn cho AI."""
+    out = {k: list(fr.get(k) or [])[:60] for k in ('filled', 'unfilled', 'unmatched', 'invalid_images')}
+    bits = []
+    if out['unfilled']:
+        bits.append('Mẫu có ô {' + '}, {'.join(out['unfilled'][:12]) + '} CHƯA có giá trị → slide để trống chỗ đó: '
+                    'hỏi người dùng giá trị rồi xuất lại với fields.')
+    if out['unmatched']:
+        bits.append('Tên «' + '», «'.join(out['unmatched'][:12]) + '» KHÔNG khớp ô nào của mẫu (sai tên, hoặc mẫu '
+                    'chưa có ô đó) — xem autopptx_design action=get → fields; cần thì thêm ô bằng ops.')
+    if out['invalid_images']:
+        bits.append('Ảnh của ô «' + '», «'.join(out['invalid_images'][:12]) + '» không dùng được (phải là path trong '
+                    'autopptx_list_backgrounds) — giữ ảnh cũ.')
+    out['note'] = ' '.join(bits) or 'Mọi ô đã điền khớp mẫu.'
+    return out
+
+
 def resolve_design_assets(preset, uid):
     """Làm sạch phần tử tự do của preset; gắn đường dẫn ảnh thật (_path), bỏ ảnh không dùng được."""
     lay = (preset or {}).get('layout') or {}
@@ -2297,6 +2314,9 @@ REMOTE_MCP_INSTRUCTIONS = (
     'autopptx_request_feature. Mỗi người dùng có mặc định riêng (mẫu, nền, tuỳ chọn, ghi chú): đọc bằng '
     'autopptx_get_default khi bắt đầu; người dùng nói «từ nay / mặc định…» thì autopptx_save_default. '
     'Muốn thêm chữ / logo / khung / đổi vị trí, màu trên slide (như Canva) thì dùng autopptx_design. '
+    'Mẫu có Ô ĐỂ ĐIỀN (autopptx_design get → fields.need_values, vd {chien_dich}, {khach}): TRƯỚC khi xuất hỏi '
+    'người dùng giá trị (hoặc lấy từ tên thư mục chiến dịch / list họ gửi) rồi truyền fields; xuất xong đọc '
+    'fields_check (ô chưa điền, tên không khớp) và text_overflow (chữ tràn khung) để báo / sửa. '
     'Người dùng gửi LIST BÁN HÀNG (Excel) để so với tool / FILE TỔNG / ảnh: autopptx_compare_list; điểm bị báo thiếu '
     'mà đã có ảnh thì xem ảnh bằng autopptx_view_photos (theo next.calls) đếm số tivi thật — 1 ảnh có thể chụp 2 màn. '
     'Mã RP nằm nhầm THƯ MỤC KÊNH khác (vd điểm Fastfood trong thư mục Coffee): check_link / compare_list trả '
@@ -2425,6 +2445,11 @@ REMOTE_TOOLS = [
                        'Xong, autopptx_job_status trả list_check (điểm có ảnh nhưng không có trong list).'),
         list_sheets={'type': 'array', 'items': {'type': 'string'},
                      'description': 'Chỉ đọc các sheet này của file list (vd ["F&B List"]); bỏ trống = mọi sheet có cột mã RP'},
+        fields=_T('ĐIỀN Ô CỦA MẪU cho riêng lần xuất này — JSON object {tên ô: giá trị}, vd {"chien_dich": "FPT '
+                  'Macbook", "khach": "VCB", "logo_khach": "shared/logo/vcb.png"}. Tên ô = biến tự đặt {…} trong chữ, '
+                  'hoặc name của phần tử (chữ: thay cả nội dung; ảnh: đổi src). Xem các ô của mẫu ở autopptx_design '
+                  'action=get → fields. Kết quả trả fields_check: unfilled (ô chưa có giá trị, slide để trống), '
+                  'unmatched (tên không khớp ô nào), invalid_images.'),
         photo_number=_B('Đóng SỐ STT CỦA LIST lên góc trên-trái TỪNG ẢNH trên slide (điểm 1 ảnh: «20»; nhiều ảnh: '
                         '«20-1», «20-2»… — ô «THIẾU ẢNH» cũng mang số). Mặc định BẬT khi xuất theo list; người dùng '
                         'bảo «không đóng số lên ảnh» thì truyền false.'),
@@ -2478,13 +2503,17 @@ REMOTE_TOOLS = [
      '[{"op":"add","type":"text","text":"BÁO CÁO {tuan}","position":"top_right","w":3,"h":0.5,"color":"#FFFFFF",'
      '"fill":"#1774D2","radius":30,"bold":true,"size":16}, {"op":"update","id":"title","color":"auto"}, '
      '{"op":"add","type":"image","src":"shared/logo/ga.png","position":"top_left","w":1.2,"h":0.6}, '
-     '{"op":"delete","id":"x1a2b3"}]. Gọi get trước để biết id, khổ slide và vị trí đang có.',
+     '{"op":"delete","id":"x1a2b3"}]. Gọi get trước để biết id, khổ slide và vị trí đang có. Ô ĐỂ ĐIỀN MỖI LẦN XUẤT: '
+     'đặt biến riêng trong chữ («CHIẾN DỊCH {chien_dich}») hoặc đặt name cho phần tử chữ / ảnh, rồi khi xuất truyền '
+     'fields = {"chien_dich": "…"}; get trả fields.need_values (ô cần giá trị) và fields.named.',
      _O(action=_T('get (xem) | apply (áp ops) | reset (xoá mọi phần tử tự do)'),
         ops=_T('JSON mảng lệnh: op = add | update | delete | order | clear; type = text | rect | ellipse | '
                'line | image; x, y, w, h (inch), position (top_left, top_center, top_right, middle_left, center, '
                'middle_right, bottom_left, bottom_center, bottom_right), text, size, color, fill, stroke, '
-               'stroke_w, radius (0–50), opacity, rot, bold, italic, align, valign, src, fit (contain|cover), '
-               'to (front|back|up|down)')), 'mt_design'),
+               'stroke_w, radius (0–50), opacity, rot, bold, italic, align, valign, src, fit (contain = vừa khung, '
+               'không cắt | cover = phủ kín khung, cắt viền — dùng cho ảnh / logo tự thêm và cả id "image" (ảnh hiện '
+               'trường), "avatar"), name (ĐẶT TÊN Ô để điền khi xuất), autofit (chữ tự co vừa khung, mặc định bật), '
+               'min_size (cỡ nhỏ nhất khi co), max_lines, to (front|back|up|down)')), 'mt_design'),
     ('autopptx_request_feature',
      'Gửi đề xuất tính năng mới / góp ý cho quản trị AutoPPTX khi người dùng muốn thứ chưa có trong '
      'autopptx_list_options (vd thêm cột thông tin, kiểu slide mới).',
@@ -3682,6 +3711,25 @@ class Handler(BaseHTTPRequestHandler):
                 apply_style(preset, d['settings'])
             except ValueError as e:
                 raise ApiError(400, str(e))
+        # ô đặt tên của mẫu: điền giá trị cho RIÊNG lần xuất này, báo ô chưa điền / tên không khớp
+        fields = d.get('fields') if d.get('fields') is not None else preset['opts'].get('fields')
+        if isinstance(fields, str):
+            try:
+                fields = json.loads(fields) if fields.strip() else {}
+            except ValueError:
+                raise ApiError(400, 'fields phải là JSON object, vd {"chien_dich": "FPT Macbook", "khach": "VCB"}.')
+        if fields is not None and not isinstance(fields, dict):
+            raise ApiError(400, 'fields phải là JSON object {tên ô: giá trị}.')
+        fields_check = None
+        if (preset['layout'].get('extras') or fields):
+            if len(fields or {}) > 60:
+                raise ApiError(400, 'Tối đa 60 ô một lần xuất.')
+            D = _design()
+            preset['layout'], fr = D.fill_fields(preset['layout'], fields or {},
+                                                 lambda rel: bool(design_image_ok(rel, u['id'])))
+            if fields or fr['unfilled']:
+                fields_check = fr
+        preset['opts'].pop('fields', None)
         try:
             preset = resolve_design_assets(preset, u['id'])
         except ValueError as e:
@@ -3749,7 +3797,7 @@ class Handler(BaseHTTPRequestHandler):
                 'gp_full': bool(d.get('gp_full') or preset['opts'].get('gp_full')),
                 'list_order': list_order, 'list_name': list_name,
                 'list_number': list_number, 'list_sheets': list_sheets,
-                'list_photo_number': list_photo_number,
+                'list_photo_number': list_photo_number, 'fields_check': fields_check,
                 'row_overrides': row_overrides}
         with open(os.path.join(jd, 'job.json'), 'w', encoding='utf-8') as f:
             json.dump(spec, f, ensure_ascii=False)
@@ -3760,7 +3808,7 @@ class Handler(BaseHTTPRequestHandler):
                         (jid, u['id'], title, now_iso(), t, (self.via_key_name or '')[:60] if self.via_key else ''))
             con.commit()
         self.send_json({'ok': True, 'id': jid, 'excel': self.excel_public(row),
-                        'max_gb': JOB_MAX_GB})
+                        'max_gb': JOB_MAX_GB, 'fields_check': fields_check})
 
     def jobs_cleanup(self, con, u, is_admin):
         """Xoá mọi lần xuất ĐÃ XONG / lỗi / huỷ (và lần tải ảnh bỏ dở > 1 giờ) để giải phóng ổ đĩa.
@@ -5106,6 +5154,8 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                 body[k] = a[k]
         if a.get('photo_number') is not None:
             body['photo_number'] = a['photo_number']
+        if a.get('fields') not in (None, ''):
+            body['fields'] = a['fields']
         if a.get('codes') and not a.get('list_order') and not a.get('list_link'):
             body['codes_order'] = a['codes']        # chỉ có mã: vẫn xếp slide theo thứ tự mã người dùng gửi
         for k in ('preset_id', 'background'):
@@ -5129,7 +5179,8 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             body['settings'] = st
         if a.get('texts'):
             body['texts'] = a['texts']
-        jid = self.loop('POST', '/jobs', body)['id']
+        made = self.loop('POST', '/jobs', body)
+        jid = made['id']
         try:
             lb = {k: a[k] for k in ('link', 'links', 'folders') if a.get(k)}
             lb['start'] = True
@@ -5151,6 +5202,8 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                 pass
             raise
         out = self._job_out(self._wait(jid, 4))
+        if made.get('fields_check') and 'fields_check' not in out:
+            out['fields_check'] = fields_note(made['fields_check'])
         out['next'] = ('Gọi autopptx_job_status với job_id này (wait_seconds=8), lặp lại tới khi state = done, '
                        'rồi gửi người dùng download_url trong files.')
         return out
@@ -5178,6 +5231,14 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         for k in ('unmatched', 'missing_avatars'):
             if rep.get(k):
                 out[k] = rep[k][:100]
+        if rep.get('fields'):
+            out['fields_check'] = fields_note(rep['fields'])
+        if rep.get('text_overflow'):
+            out['text_overflow'] = [{k: t.get(k) for k in ('id', 'name', 'slides', 'example', 'size', 'box')}
+                                    for t in rep['text_overflow'][:30]]
+            out['text_overflow_note'] = ('Các ô chữ này đã co nhỏ hết mức (min_size) mà chữ vẫn TRÀN khung trên '
+                                         '«slides» slide — nới khung (w / h), tăng max_lines, giảm min_size hoặc '
+                                         'rút ngắn chữ bằng autopptx_design rồi xuất lại.')
         if rep.get('list'):
             ls = rep['list']
             out['list_check'] = {

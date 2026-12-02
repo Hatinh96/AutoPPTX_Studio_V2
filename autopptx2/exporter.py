@@ -95,6 +95,8 @@ class ExportReport:
     missing_avatars: list = field(default_factory=list)
     # slide có ô trống «THIẾU ẢNH»: [{code, name, file, slide, blanks}] — slide đếm trong từng file
     blank_slides: list = field(default_factory=list)
+    # ô chữ tự thêm đã co hết cỡ mà vẫn tràn khung: {id: {name, slides, example, size, box}}
+    text_overflow: dict = field(default_factory=dict)
     seconds: float = 0.0
     cancelled: bool = False
 
@@ -699,6 +701,14 @@ def _place_avatar(slide, path, av, temp_dir):
     w_in = av['w']
     h_in = w_in / a_ar
     src = _pptx_photo_path(path, temp_dir, slide_px(w_in, h_in))
+    if av.get('fit') == 'contain':          # vừa khung: thấy trọn avatar, không cắt viền
+        try:
+            iw, ih = G.image_size_upright(path)
+            pic = _add_contained_picture(slide, src, av['x'], av['y'], w_in, h_in, (iw / ih) if ih else a_ar)
+            _set_pic_opacity(pic, av.get('opacity', 100))
+            return pic
+        except Exception:
+            pass
     pic = slide.shapes.add_picture(src, Inches(av['x']), Inches(av['y']),
                                    width=Inches(w_in), height=Inches(h_in))
     try:
@@ -1432,7 +1442,7 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
                 if item in extras:
                     if vars_ is None:
                         vars_ = D.slide_vars(row, code, k, K, photo_n, stt, job.qty_show)
-                    D.add_extra(slide, extras[item], vars_, temp_dir, log)
+                    D.add_extra(slide, extras[item], vars_, temp_dir, log, rep.text_overflow)
                 else:
                     draw_fixed(item)
 

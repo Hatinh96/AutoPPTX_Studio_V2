@@ -499,6 +499,9 @@ async function applyPreset(id, silent){
 }
 function defaultOpts(){ return {n_per_slide: 0, slides_per_file: 0, ar_label: '4:3', slide_size: '16:9', channel_filter: ALL.ch, city_filter: ALL.city, district_filter: ALL.dist,
   sort_mode: 'city', pad_blank_slides: false, channel_enabled: true, channel_template: 'Report {channel} 2026', write_checklist: true, store_index: true, slide_style: 'report', scan_subfolders: true}; }
+// Ô tự đặt {…} trong chữ của mẫu (không tính biến có sẵn) — người dùng điền khi xuất
+const TPL_VARS = ['ten_diem','ma','dia_chi','phuong','quan','tinh','kenh','so_anh','so_man','stt','trang','tong_trang','ngay','thang','nam','tuan'];
+function tplFields(){ const out = []; for (const e of ((S.layout || {}).extras || [])) if (e && e.type === 'text' && !e.hidden) for (const m of String(e.text || '').matchAll(/\{(\w+)\}/g)) if (!TPL_VARS.includes(m[1]) && !out.includes(m[1])) out.push(m[1]); return out; }
 function defaultFx(){ return {use_timestamp: false, font_scale: 3.5, text_color: '#FF9900', position: 'bottom_right', add_background: true, display_mode: 'Ngày + Giờ',
   date_format: 'DD/MM/YYYY', time_format: '24h', use_exif: true, stamp_location: false, minimap: false, dashboard: true, _loc_web_v1: true}; }
 
@@ -1615,6 +1618,11 @@ $('#bExport').onclick = () => {
     </div></div>
     ${none.length ? `<div class="callout is-warn"><div><span class="cl-t">${none.length} mã ảnh không có trong FILE TỔNG</span>— slide vẫn xuất, bảng thông tin để trống.<br>${codes(none)}</div></div>` : '<div class="callout is-ok"><div>Mọi mã ảnh đều có trong FILE TỔNG.</div></div>'}
     ${miss.length ? `<div class="callout is-warn"><div><span class="cl-t">${miss.length} mã thiếu avatar</span><br>${codes(miss)}</div></div>` : ''}
+    ${tplFields().length ? `<div class="card" style="gap:6px;padding:14px">
+      <span class="eyebrow">Ô của mẫu — điền cho lần xuất này</span>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px">${tplFields().map(k => `<label class="f">{${esc(k)}}<input class="inp" data-fld="${esc(k)}" maxlength="300" value="${esc((S.opts.fields || {})[k] || '')}"></label>`).join('')}</div>
+      <span class="tiny muted">Mẫu có ô tự đặt trong chữ. Ô để trống thì trên slide chỗ đó trống.</span>
+    </div>` : ''}
     <div class="card" style="gap:6px;padding:14px">
       <span class="eyebrow">List bán hàng gửi khách (tuỳ chọn)</span>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input type="file" id="xList" accept=".xlsx,.xlsm" class="inp" style="flex:1;min-width:200px"><span class="tiny muted" id="xListName">${S.orderList ? 'Đang dùng: ' + esc(S.orderList.name) : ''}</span></div>
@@ -1638,6 +1646,7 @@ $('#bExport').onclick = () => {
         sel.value = isCol ? 'col' : n; col.value = isCol ? n : ''; w.style.display = isCol ? '' : 'none';
         const save = () => { S.opts.list_number = sel.value === 'col' ? (col.value.trim() || 'A') : sel.value; w.style.display = sel.value === 'col' ? '' : 'none'; saveDraft(); };
         sel.onchange = save; col.oninput = save;
+        ov.querySelectorAll('[data-fld]').forEach(i => i.oninput = () => { const f = {}; ov.querySelectorAll('[data-fld]').forEach(x => { if (x.value.trim()) f[x.dataset.fld] = x.value.trim(); }); S.opts.fields = f; saveDraft(); });
         const ph = ov.querySelector('#xNumPhoto'); ph.checked = S.opts.list_photo_number !== false;
         ph.onchange = () => { S.opts.list_photo_number = ph.checked; saveDraft(); }; }
       ov.querySelector('#xList').onchange = e => { S.orderList = e.target.files[0] || null; ov.querySelector('#xListName').textContent = S.orderList ? 'Đang dùng: ' + S.orderList.name : ''; };

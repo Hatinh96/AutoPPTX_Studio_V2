@@ -235,6 +235,99 @@ def fill_vars(text, vars_):
     return re.sub(r'\{(\w+)\}', lambda m: str(vars_.get(m.group(1), m.group(0))), str(text or ''))
 
 
+# ════════════════════════════ ô đặt tên + điền dữ liệu ════════════════════════════
+_FIELD_RE = re.compile(r'\{(\w+)\}')
+
+
+def field_key(s):
+    """Tên ô không phân biệt hoa thường / dấu cách: «Chien Dich» = «chien_dich»."""
+    return re.sub(r'\s+', '_', str(s or '').strip()).casefold()
+
+
+def template_fields(layout):
+    """Các ô của mẫu mà người dùng / AI điền được khi xuất.
+
+    → {'placeholders': biến TỰ ĐẶT trong chữ ({chien_dich}…, không tính biến có sẵn),
+       'builtin': biến có sẵn đang dùng, 'named': [{'name', 'type', 'id'}] phần tử có tên (chữ / ảnh)}"""
+    ph, bi, named = [], [], []
+    for e in clean_extras((layout or {}).get('extras')):
+        if e['type'] == 'text':
+            for k in _FIELD_RE.findall(e.get('text') or ''):
+                tgt = bi if k in VARS else ph
+                if k not in tgt:
+                    tgt.append(k)
+        if e.get('name') and e['type'] in ('text', 'image'):
+            named.append({'name': e['name'], 'type': e['type'], 'id': e['id']})
+    return {'placeholders': ph, 'builtin': bi, 'named': named}
+
+
+def fill_fields(layout, fields, image_ok=None):
+    """Điền `fields` {tên ô: giá trị} vào mẫu cho MỘT lần xuất. Trả (layout mới, báo cáo).
+
+    - Chữ có {ten_o} tự đặt → thay bằng giá trị; ô không được điền → để trống (không in nguyên «{ten_o}»).
+    - Phần tử có `name` trùng tên ô: chữ → thay cả nội dung (vẫn dùng được biến có sẵn {ten_diem}…);
+      ảnh → đổi `src` (image_ok(rel) kiểm tra ảnh dùng được).
+    Báo cáo: filled (ô đã điền), unfilled (ô trong mẫu chưa có giá trị), unmatched (tên gửi lên nhưng mẫu không
+    có ô nào như vậy), invalid_images (ảnh không dùng được — giữ ảnh cũ)."""
+    lay = copy.deepcopy(layout or {})
+    vals = {}
+    for k, v in (fields or {}).items():
+        if v is None:
+            continue
+        vals[field_key(k)] = (str(k), v if isinstance(v, str) else str(v))
+    used, unfilled, bad = set(), [], []
+    extras = lay.get('extras') if isinstance(lay.get('extras'), list) else []
+    for e in extras:
+        if not isinstance(e, dict):
+            continue
+        t = str(e.get('type') or '')
+        nk = field_key(e.get('name')) if e.get('name') else ''
+        if nk and nk in vals and t in ('text', 'image'):
+            val = vals[nk][1]
+            if t == 'text':
+                e['text'] = val[:600]
+                used.add(nk)
+            else:
+                rel = val.replace('\\', '/').strip()
+                if image_ok is None or image_ok(rel):
+                    e['src'] = rel
+                    used.add(nk)
+                else:
+                    bad.append(vals[nk][0])
+                    used.add(nk)
+        if t == 'text':
+            def rep(m):
+                k = m.group(1)
+                if k in VARS:
+                    return m.group(0)
+                fk = field_key(k)
+                if fk in vals:
+                    used.add(fk)
+                    return vals[fk][1]
+                if k not in unfilled:
+                    unfilled.append(k)
+                return ''
+            e['text'] = _FIELD_RE.sub(rep, str(e.get('text') or ''))[:600]
+    report = {'filled': [vals[k][0] for k in vals if k in used and vals[k][0] not in bad],
+              'unfilled': unfilled,
+              'unmatched': [vals[k][0] for k in vals if k not in used],
+              'invalid_images': bad}
+    return lay, report
+
+
+def text_overflows(text, width_in, height_in, size, max_lines=3, line=1.15):
+    """Chữ có TRÀN khung ở cỡ `size` không (đã tính ngắt dòng)."""
+    from . import geometry as G
+    width_pt, height_pt = max(1.0, width_in * 72.0 * 0.94), max(1.0, height_in * 72.0)
+    total = 0
+    for ln in str(text or '').split('\n'):
+        n, widest = G.wrap_line_count(ln, width_pt, size)
+        if widest > width_pt * 1.02:
+            return True
+        total += max(1, n)
+    return total > 1 and total * size * max(1.0, float(line or 1.15)) > height_pt * 1.03
+
+
 # ════════════════════════════ màu tương phản ════════════════════════════
 def _lin(c):
     c = c / 255.0
@@ -429,7 +522,7 @@ def _autoshape(slide, kind, x, y, w, h, radius=0):
     return sh
 
 
-def _put_text(sh, e, text):
+def _put_text(sh, e, text, notes=None):
     from pptx.util import Pt, Inches
     from pptx.enum.text import MSO_AUTO_SIZE, PP_ALIGN, MSO_ANCHOR
     from . import geometry as G
@@ -451,6 +544,16 @@ def _put_text(sh, e, text):
         size = G.fit_block_size(text, max(0.05, e['w'] - 2 * pad), max(0.05, e['h']), size,
                                 max_lines=int(e.get('max_lines') or 3),
                                 min_size=min(size, float(e.get('min_size') or 8)))
+    if notes is not None and text.strip():
+        try:
+            if text_overflows(text, max(0.05, e['w'] - 2 * pad), max(0.05, e['h']), size,
+                              int(e.get('max_lines') or 3), e.get('line') or 1.15):
+                n = notes.setdefault(e.get('id') or e.get('name') or 'text', {
+                    'id': e.get('id'), 'name': e.get('name') or '', 'slides': 0, 'example': text[:80],
+                    'size': size, 'box': [e['w'], e['h']]})
+                n['slides'] += 1
+        except Exception:
+            pass
     lines = text.split('\n')
     tf.text = lines[0]
     for ln in lines[1:]:
@@ -514,8 +617,9 @@ def _image_file(src, e, temp_dir):
     return out
 
 
-def add_extra(slide, e, vars_=None, temp_dir=None, log=None):
-    """Vẽ một phần tử tự do lên slide python-pptx. Lỗi một phần tử không làm hỏng slide."""
+def add_extra(slide, e, vars_=None, temp_dir=None, log=None, notes=None):
+    """Vẽ một phần tử tự do lên slide python-pptx. Lỗi một phần tử không làm hỏng slide.
+    `notes` (dict): gom các ô chữ đã co hết cỡ mà vẫn TRÀN khung → {id: {name, slides, example, size}}."""
     from pptx.util import Inches, Pt
     if e.get('hidden'):
         return None
@@ -526,7 +630,7 @@ def add_extra(slide, e, vars_=None, temp_dir=None, log=None):
             sh = _autoshape(slide, t, x, y, w, h, e.get('radius', 0) if t != 'ellipse' else 0)
             _style_fill_line(sh, e)
             if t == 'text':
-                _put_text(sh, e, fill_vars(e.get('text', ''), vars_ or {}))
+                _put_text(sh, e, fill_vars(e.get('text', ''), vars_ or {}), notes)
         elif t == 'line':
             sw = max(0.25, float(e.get('stroke_w') or 1))
             th = sw / 72.0
@@ -580,7 +684,7 @@ def add_extra(slide, e, vars_=None, temp_dir=None, log=None):
 
 
 # ════════════════════════════ AI chỉnh bằng lệnh ════════════════════════════
-_FIXED_PROPS = ('x', 'y', 'w', 'h', 'color', 'size', 'align', 'font', 'opacity', 'visible', 'upper')
+_FIXED_PROPS = ('x', 'y', 'w', 'h', 'color', 'size', 'align', 'font', 'opacity', 'visible', 'upper', 'fit')
 
 
 def place(w, h, position, slide_w, slide_h, margin=MARGIN):
@@ -659,7 +763,15 @@ def apply_ops(preset, ops, slide_w, slide_h):
                     continue
                 if k not in _FIXED_PROPS:
                     raise ValueError(f'{FIXED_LABEL[tgt]} chỉ sửa được: {", ".join(_FIXED_PROPS)}.')
-                if k == 'visible':
+                if k == 'fit':                  # cover = phủ kín khung (cắt viền) | contain = vừa khung (không cắt)
+                    s = str(v).strip().lower()
+                    if tgt not in ('image', 'avatar') or s not in ('cover', 'contain'):
+                        raise ValueError('fit chỉ dùng cho image / avatar, giá trị cover | contain.')
+                    if tgt == 'image':
+                        c['fit_mode'] = 'fill' if s == 'cover' else 'fit'
+                    else:
+                        c['fit'] = s
+                elif k == 'visible':
                     opts.setdefault('visible', {})[tgt] = bool(v)
                 elif k == 'color':
                     if tgt == 'info':
@@ -746,6 +858,10 @@ def describe(preset, slide_w, slide_h):
                      size=c.get('size'), align=c.get('align', 'left'))
         if n == 'info':
             d['color'] = (lay.get('font') or {}).get('color') or '#000000'
+        if n == 'image':
+            d['fit'] = 'contain' if c.get('fit_mode') == 'fit' else 'cover'
+        if n == 'avatar':
+            d['fit'] = 'contain' if c.get('fit') == 'contain' else 'cover'
         els.append(d)
     for e in clean_extras(lay.get('extras')):
         d = {'id': e['id'], 'kind': 'extra', 'type': e['type'], 'box': [e['x'], e['y'], e['w'], e['h']]}
@@ -754,10 +870,18 @@ def describe(preset, slide_w, slide_h):
             if e.get(k) not in (None, '', False, 0) or k in ('color',) and e['type'] == 'text':
                 if k in e:
                     d[k] = e[k]
+        if e['type'] == 'text':
+            d.update(autofit=bool(e.get('autofit', True)), min_size=e.get('min_size'), max_lines=e.get('max_lines'))
+        if e['type'] == 'image':
+            d['fit'] = e.get('fit') or 'contain'
         els.append(d)
+    tf = template_fields(lay)
     return {'slide': {'w': slide_w, 'h': slide_h, 'unit': 'inch', 'size': opts.get('slide_size', '16:9')},
             'order_bottom_to_top': draw_order(lay), 'elements': els,
             'variables': {'{' + k + '}': v for k, v in VARS.items()},
+            'fields': {'need_values': tf['placeholders'], 'named': tf['named'],
+                       'note': 'need_values = ô tự đặt {…} trong chữ, phải truyền giá trị qua fields khi xuất (không '
+                               'truyền thì ô đó để trống); named = phần tử có tên, điền được cả chữ lẫn ảnh (src).'},
             'positions': list(POSITIONS)}
 
 

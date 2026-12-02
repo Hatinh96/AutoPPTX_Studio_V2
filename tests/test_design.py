@@ -258,6 +258,62 @@ class DesignServerTest(T.RemoteMcpTest):
         err, d = self.tool(at, 'autopptx_design', {'action': 'reset'})
         self.assertFalse([e for e in d['elements'] if e['kind'] == 'extra'])
 
+    def test_design_fields_fill_and_fit(self):
+        """Ô đặt tên của mẫu: điền khi xuất, báo ô chưa điền / tên không khớp / ảnh sai; chữ tràn; cách canh ảnh."""
+        from pptx import Presentation
+        D = self.S._design()
+        lay = {'extras': [{'type': 'text', 'text': '{chien_dich} · {ten_diem} · {khach}'},
+                          {'type': 'text', 'name': 'Tieu de phu', 'text': 'cũ'},
+                          {'type': 'image', 'name': 'logo_khach', 'src': 'shared/a.png'}]}
+        tf = D.template_fields(lay)
+        self.assertEqual((tf['placeholders'], tf['builtin']), (['chien_dich', 'khach'], ['ten_diem']))
+        l2, r = D.fill_fields(lay, {'Chien Dich': 'FPT', 'tieu_de_phu': 'Tuần {tuan}', 'logo_khach': 'x/bad.png',
+                                    'la': '1'}, lambda rel: rel.startswith('shared/'))
+        self.assertEqual(r, {'filled': ['Chien Dich', 'tieu_de_phu'], 'unfilled': ['khach'], 'unmatched': ['la'],
+                             'invalid_images': ['logo_khach']})
+        self.assertEqual([e.get('text') or e.get('src') for e in l2['extras']],
+                         ['FPT · {ten_diem} · ', 'Tuần {tuan}', 'shared/a.png'])
+        self.assertTrue(D.text_overflows('Một dòng chữ rất dài không thể nào vừa trong khung nhỏ xíu này', 1.0, .3, 8))
+        self.assertFalse(D.text_overflows('Ngắn', 3, .5, 16))
+        # AI: đặt ô trong mẫu, chỉnh cách canh ảnh hiện trường / avatar
+        _, tok = self.full_connect()
+        at = tok['access_token']
+        err, d = self.tool(at, 'autopptx_design', {'action': 'apply', 'ops': json.dumps([
+            {'op': 'add', 'type': 'text', 'id': 'cd', 'text': 'CHIẾN DỊCH {chien_dich} — {khach}', 'w': 6, 'h': .5,
+             'position': 'top_left'},
+            {'op': 'add', 'type': 'text', 'id': 'ghi', 'name': 'ghi_chu', 'text': 'mặc định', 'w': 1, 'h': .25,
+             'size': 14, 'min_size': 12, 'max_lines': 1, 'position': 'bottom_left'},
+            {'op': 'update', 'id': 'image', 'fit': 'contain'}, {'op': 'update', 'id': 'avatar', 'fit': 'contain'}])})
+        self.assertFalse(err, d)
+        self.assertEqual(d['fields']['need_values'], ['chien_dich', 'khach'])
+        self.assertEqual([x['name'] for x in d['fields']['named']], ['ghi_chu'])
+        fits = {e['id']: e.get('fit') for e in d['elements'] if e['id'] in ('image', 'avatar')}
+        self.assertEqual(fits, {'image': 'contain', 'avatar': 'contain'})
+        err, bad = self.tool(at, 'autopptx_design', {'action': 'apply', 'ops': '[{"op":"update","id":"title","fit":"cover"}]'})
+        self.assertTrue(err)
+        # xuất: điền chien_dich + ghi_chu (dài → tràn), quên khach, gửi thừa «sai_ten»
+        err, out = self.tool(at, 'autopptx_export_from_link', {
+            'link': 'https://drive.google.com/drive/folders/abc', 'title': 'Dien o',
+            'fields': json.dumps({'chien_dich': 'FPT Macbook', 'sai_ten': 'x',
+                                  'ghi_chu': 'Ghi chú rất dài không thể vừa trong khung bé tí này được đâu'})})
+        self.assertFalse(err, out)
+        self.assertEqual(out['fields_check']['unfilled'], ['khach'])
+        self.assertEqual(out['fields_check']['unmatched'], ['sai_ten'])
+        t0 = time.time()
+        while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+            err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+        self.assertEqual(out['state'], 'done', out)
+        self.assertEqual(sorted(out['fields_check']['filled']), ['chien_dich', 'ghi_chu'])
+        self.assertIn('{khach}', out['fields_check']['note'])
+        self.assertEqual([t['name'] for t in out['text_overflow']], ['ghi_chu'])
+        self.assertGreaterEqual(out['text_overflow'][0]['slides'], 1)
+        prs = Presentation(os.path.join(self.S.job_dir(out['job_id']), 'out', 'Dien o.pptx'))
+        texts = [sh.text_frame.text for sl in prs.slides for sh in sl.shapes if sh.has_text_frame]
+        self.assertIn('CHIẾN DỊCH FPT Macbook — ', texts)              # ô chưa điền: để trống, không in «{khach}»
+        self.assertFalse([t for t in texts if '{' in t], texts)
+        self.assertTrue([t for t in texts if t.startswith('Ghi chú rất dài')])
+        self.tool(at, 'autopptx_design', {'action': 'reset'})
+
     def test_exif_summary_for_confirmation(self):
         """check_link báo số ảnh có GPS / ngày chụp; get_default nói rõ ngày giờ / địa chỉ đang bật hay tắt."""
         from PIL.TiffImagePlugin import IFDRational as R

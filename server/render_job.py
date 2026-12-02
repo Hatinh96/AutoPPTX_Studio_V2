@@ -162,6 +162,9 @@ def main(job_dir):
                 tot[k] += list(getattr(rep, k))
             tot['fuzzy'] += [list(x) for x in rep.fuzzy]
             tot['blank_slides'] += list(getattr(rep, 'blank_slides', None) or [])
+            for kk, vv in (getattr(rep, 'text_overflow', None) or {}).items():
+                t = tot.setdefault('text_overflow', {}).setdefault(kk, dict(vv, slides=0))
+                t['slides'] += vv.get('slides', 0)
             if rep.cancelled:
                 cancelled = True
                 break
@@ -171,6 +174,10 @@ def main(job_dir):
                         'missing_avatars': tot['missing_avatars'][:500]}
         if tot.get('list'):
             st['report']['list'] = tot['list']
+        if spec.get('fields_check'):
+            st['report']['fields'] = spec['fields_check']
+        if tot.get('text_overflow'):
+            st['report']['text_overflow'] = list(tot['text_overflow'].values())[:50]
         if mark:
             st['report']['missing_slides'] = tot['blank_slides'][:500]
             st['report']['missing_cells'] = sum(b['blanks'] for b in tot['blank_slides'])
