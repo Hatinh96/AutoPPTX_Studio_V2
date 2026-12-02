@@ -27,6 +27,7 @@
       <label class="c"><input type="radio" name="mSrc" value="codes" ${srcMode === 'codes' ? 'checked' : ''}> Dán danh sách mã (Code_RP)</label>
       <textarea id="mCodes" class="inp" rows="4" placeholder="Mỗi mã một dòng, hoặc cách nhau bằng dấu phẩy" style="${srcMode === 'codes' ? '' : 'display:none'};resize:vertical"></textarea>
       <div class="tiny muted">Số ảnh cần mỗi điểm = số màn theo FILE TỔNG. Chỉ gửi tên ảnh lên máy chủ, ảnh vẫn ở máy bạn.</div>
+      <label class="c" style="margin-top:2px"><input type="checkbox" id="mGp" ${S.opts.gp_full ? 'checked' : ''}> Màn GP (khung poster) cần ảnh TỪNG khung <span class="tiny muted">— mặc định GP chỉ cần 1 ảnh đại diện mỗi điểm; tivi DP / LCD luôn đếm từng màn</span></label>
       <label class="c" style="margin-top:2px"><input type="checkbox" id="mMark" ${S.opts.mark_missing ? 'checked' : ''}> Khi xuất PPTX: chèn ô «THIẾU ẢNH» cho đủ số màn ở chiến dịch 100% — mỗi thư mục chiến dịch một file, xuất xong báo slide số mấy còn thiếu</label>
       <div id="mOut" style="display:flex;flex-direction:column;gap:8px"></div></div>`;
   }
@@ -73,7 +74,7 @@
     const bad = plans.filter(p => p.status === 'missing').length;
     const short = p => esc(p.plan.length > 60 ? p.plan.slice(0, 58) + '…' : p.plan);
     return `<h3 style="margin:6px 0 0;font-size:13px">Theo chiến dịch (${plans.length} thư mục) — <span class="${bad ? 'warn' : 'ok'}">${bad ? bad + ' chiến dịch thiếu' : 'đủ hết'}</span></h3>
-      <div class="tiny muted">Đọc tỉ lệ trong tên thư mục: 100% → mọi điểm trong list (cùng kênh, cùng chuỗi) phải có ảnh; 10%, 30%… → chỉ cần chụp mẫu khoảng đó số điểm.</div>
+      <div class="tiny muted">Đọc tỉ lệ trong tên thư mục: 100% → mọi điểm trong list (cùng kênh, cùng chuỗi) phải có ảnh; 10%, 30%… → chỉ cần chụp mẫu khoảng đó số điểm. Tên ghi riêng («100% DP, LCD, 20% GP») thì đọc theo từng loại màn. Tivi mỗi màn 1 ảnh, GP 1 ảnh / điểm${S.opts.gp_full ? ' (đang bật: GP đủ từng khung)' : ''}.</div>
       <div style="max-height:300px;overflow:auto"><table class="tbl small" style="width:100%;border-collapse:collapse"><tr style="text-align:left"><th>Chiến dịch</th><th>Tỉ lệ</th><th>Màn</th><th>Điểm có ảnh / cần</th><th></th></tr>
       ${plans.map(p => { const [cls, lab] = ST[p.status] || ['', p.status];
         const extra = (p.missing_codes || []).length ? `<div class="tiny warn">Chưa có ảnh: ${p.missing_codes.map(esc).join(', ')}</div>` : '';
@@ -127,7 +128,7 @@
     const run = async () => {
       const out = ov.querySelector('#mOut'), mode = ov.querySelector('[name=mSrc]:checked').value;
       srcMode = mode;
-      const body = {files: [...S.files.keys()]};
+      const body = {files: [...S.files.keys()], gp_full: !!S.opts.gp_full};
       if (mode === 'tong') Object.assign(body, {use_file_tong: true, channel: S.opts.channel_filter, city: S.opts.city_filter, district: S.opts.district_filter});
       else if (mode === 'file') {
         const f = ov.querySelector('#mFile').files[0];
@@ -159,6 +160,7 @@
     modal('Kiểm tra thiếu ảnh', formHtml(), [['Tải CSV điểm thiếu', 'btn', () => { if (last) csv(last); else toast('Bấm «Kiểm tra» trước.'); return false; }], ['Đóng', 'btn', null], ['Kiểm tra', 'btn pri', () => { run(); return false; }]],
       {width: 820, onOpen: o => {
         ov = o;
+        ov.querySelector('#mGp').onchange = e => { S.opts.gp_full = e.target.checked; if (window.saveDraft) saveDraft(); };
         ov.querySelector('#mMark').onchange = e => { S.opts.mark_missing = e.target.checked; if (window.saveDraft) saveDraft();
           toast(e.target.checked ? 'Lần xuất PPTX tới: mỗi chiến dịch một file, chiến dịch 100% có ô «THIẾU ẢNH».' : 'Đã tắt ô «THIẾU ẢNH» khi xuất.'); };
         ov.querySelectorAll('[name=mSrc]').forEach(r => r.onchange = () => {

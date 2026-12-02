@@ -111,17 +111,19 @@ def main(job_dir):
                 log(f'Bỏ qua {label}: {e}')
                 continue
             if mark:
+                from autopptx2.datasource import plan_rule
                 rel = rel_of.get(label, '')
-                pct, types = plan_info(rel)
+                pct, types, gpf = plan_rule(rel, spec.get('gp_full'))
                 if pct is not None and pct >= 100:
-                    from autopptx2.datasource import _QTY_SHOW_ORDER
                     prep.job.pad_blank_slides = True
                     prep.job.pad_exact = True
-                    prep.job.pad_qty_show = {k: k in types for k in _QTY_SHOW_ORDER} if types else None
+                    # tivi: mỗi màn 1 ô; GP: 1 ảnh / điểm (trừ «100% GP» / gp_full) — cùng quy tắc kiểm tra thiếu ảnh
+                    prep.job.pad_required = {'types': types, 'gp_full': gpf}
                     for c in add_codes.get(rel) or []:          # điểm trong list chưa có ảnh nào ở chiến dịch này
                         prep.job.groups.setdefault(c, [])
                     log(f'{head}chiến dịch 100% — chèn ô «THIẾU ẢNH» theo số màn'
-                        f'{" " + "/".join(types) if types else ""}.')
+                        f'{" " + "/".join(types) if types else ""}'
+                        f'{" (GP đủ từng khung)" if gpf else " (GP: 1 ảnh / điểm)"}.')
                 else:
                     prep.job.pad_blank_slides = False
                     log(f'{head}' + ('chụp mẫu ' + f'{pct:g}%' if pct is not None else 'tên không ghi %') +

@@ -1318,7 +1318,7 @@ PLAN_PCT_RE = re.compile(r'(\d{1,3}(?:[.,]\d+)?)\s*%')
 PLAN_TYPE_RE = re.compile(r'(?<![A-Z0-9])(DP|LCD|GP|DS|LED)(?![A-Z0-9])')
 
 
-def plan_checks(rels, list_rows, master, merged, old=None):
+def plan_checks(rels, list_rows, master, merged, old=None, gp_full=False):
     """Ảnh chia theo thư mục CHIẾN DỊCH (vd «Kênh/DP LCD/Rohto_V.Rohto - Ms. Mai - 100%/MÃ (1).jpg»).
 
     Tên thư mục có «N%» = tỉ lệ điểm phải chụp nghiệm thu tuần đó: 100% → mọi điểm trong list cùng kênh (và cùng
@@ -1328,7 +1328,7 @@ def plan_checks(rels, list_rows, master, merged, old=None):
     """
     old = old or {}
     import math
-    from autopptx2.datasource import match_row, clean, to_qty, screen_qty
+    from autopptx2.datasource import match_row, clean, required_photos, plan_rule, plan_percent
     P = _pipeline()
     by_dir = {}
     for r in rels:
@@ -1350,9 +1350,8 @@ def plan_checks(rels, list_rows, master, merged, old=None):
     for d in sorted(by_dir, key=lambda x: x.casefold()):
         rs = by_dir[d]
         name = d.rsplit('/', 1)[-1]
-        m = PLAN_PCT_RE.findall(name)
-        pct = float(m[-1].replace(',', '.')) if m else None
-        types = sorted({t for seg in d.split('/')[:-1] for t in PLAN_TYPE_RE.findall(seg.upper())})
+        # tỉ lệ (kể cả riêng từng loại màn «100% DP, LCD, 20% GP») + loại màn phải đủ + GP đủ từng khung?
+        pct, types, gpf = plan_rule(d, gp_full)
         have, scope, olds = {}, set(), []
         for code, fs in P.group_names(rs).items():
             row, mc, kind = match_row(code, master, merged)
@@ -1363,12 +1362,14 @@ def plan_checks(rels, list_rows, master, merged, old=None):
                 have[key] = have.get(key, 0) + len(new)
             if row and kind != 'none':
                 scope.add((chan(row), brand(row)))
-        n_type = lambda row: (sum(to_qty(row.get(t)) for t in types) if types else screen_qty(row))
+        # số ảnh cần: tivi mỗi màn 1 ảnh; GP (khung poster) chụp đại diện 1 ảnh / điểm trừ khi gpf
+        n_type = lambda row: required_photos(row, types, gpf)
         # điểm của list mà chiến dịch này phải phủ: cùng kênh + cùng chuỗi với điểm đã có ảnh trong thư mục,
         # (và có loại màn của thư mục) — chiến dịch chỉ chạy Phúc Long thì không bắt điểm Highlands
         targets = [c for c, row in pts.items() if (chan(row), brand(row)) in scope and (not types or n_type(row) > 0)]
         with_ph = [c for c in targets if have.get(c)]
         item = {'folder': d, 'plan': name, 'percent': pct, 'screen_type': ' '.join(types), 'photos': len(rs),
+                'percent_by_type': plan_percent(name)[1] or None, 'gp_full': gpf,
                 'points_with_photos': len(have), 'list_points': len(targets),
                 'list_points_with_photos': len(with_ph), 'points_outside_list': len([c for c in have if c not in pts])}
         if olds:     # ảnh lẫn tuần cũ: không tính; điểm CHỈ có ảnh cũ → coi như chưa có ảnh tuần này
@@ -1691,7 +1692,8 @@ def mark_missing_add(con, jid, uid, rels, codes):
     from autopptx2.datasource import build_merged_groups
     src = sources_cached(con, row_x)
     master = src.excel.by_code(None)
-    plans = plan_checks(rels, [{'Code_RP': c} for c in codes], master, build_merged_groups(master)) or []
+    plans = plan_checks(rels, [{'Code_RP': c} for c in codes], master, build_merged_groups(master),
+                        gp_full=bool(spec.get('gp_full'))) or []
     add = {p['folder']: p['missing_codes'] for p in plans if (p.get('percent') or 0) >= 100 and p.get('missing_codes')}
     spec['mark_missing_add'] = add
     atomic_write(jp, json.dumps(spec, ensure_ascii=False).encode('utf-8'))
@@ -2167,7 +2169,9 @@ REMOTE_MCP_INSTRUCTIONS = (
     'Ảnh đặt SAI Code_RP: autopptx_check_link / autopptx_compare_list tự gợi ý mã đúng (code_suggestions, '
     'wrong_codes) — hỏi người dùng rồi xuất với code_fixes để ảnh vào đúng slide. '
     'Ảnh thường chia thư mục theo chiến dịch, tên có tỉ lệ chụp nghiệm thu («… - 100%», «… - 10%»): ĐỌC TÊN THƯ MỤC — '
-    '100% thì mọi điểm phải có ảnh, 10% / 30% chỉ chụp mẫu nên không báo từng điểm thiếu (xem plans trong kết quả). '
+    '100% thì mọi điểm phải có ảnh, 10% / 30% chỉ chụp mẫu nên không báo từng điểm thiếu (xem plans trong kết quả); '
+    'tivi (DP / LCD) mỗi màn 1 ảnh, màn GP (khung poster) chỉ cần 1 ảnh đại diện / điểm trừ khi ghi «100% GP» hoặc '
+    'người dùng yêu cầu (gp_full=true). '
     'Người dùng muốn NHÌN SLIDE LÀ THẤY CHỖ THIẾU: xuất với mark_missing=true (+ codes = list): mỗi chiến dịch 1 file, '
     'chiến dịch 100% có ô «THIẾU ẢNH»; xong báo missing_slides (file, slide số mấy, điểm, thiếu mấy màn). '
     'Nhiều link (vd mỗi khu vực một link): truyền links=[…] để gộp. Link có nhiều plan / thư mục con: '
@@ -2223,7 +2227,8 @@ REMOTE_TOOLS = [
         links={'type': 'array', 'items': {'type': 'string'},
                'description': 'NHIỀU link (thư mục / file nén) gộp chung một lần — dùng thay hoặc cùng link'},
         folders={'type': 'array', 'items': {'type': 'string'},
-                 'description': 'Chỉ lấy các thư mục con / plan này (tên trong folders của autopptx_check_link)'},),
+                 'description': 'Chỉ lấy các thư mục con / plan này (tên trong folders của autopptx_check_link)'},
+        gp_full=_B('Màn GP phải có ảnh từng khung (mặc định GP chỉ cần 1 ảnh đại diện / điểm)')),
      'mt_compare_list'),
     ('autopptx_check_file_names',
      'Kiểm tra danh sách TÊN file ảnh (không cần ảnh): mã không có trong FILE TỔNG, mã thiếu avatar, số slide.',
@@ -2238,8 +2243,11 @@ REMOTE_TOOLS = [
         folders={'type': 'array', 'items': {'type': 'string'},
                  'description': 'Chỉ lấy các thư mục con / plan này (tên trong folders của autopptx_check_link)'},
         split_by_folder=_B('true = MỖI PLAN / thư mục con MỘT FILE PPTX riêng (trong cùng một lần xuất)'),
+        gp_full=_B('Màn GP (khung poster) phải có ảnh TỪNG khung. Mặc định GP chỉ cần 1 ảnh đại diện / điểm (thực tế '
+                   'nghiệm thu), màn tivi DP / LCD vẫn đếm từng màn. Chỉ bật khi người dùng / khách yêu cầu ảnh từng '
+                   'khung GP; tên thư mục ghi «100% GP» thì tự tính đủ.'),
         mark_missing=_B('Ô TRỐNG BÁO THIẾU: mỗi thư mục chiến dịch một file; chiến dịch «… - 100%» chèn ô «THIẾU ẢNH» '
-                        'cho đủ số màn (đúng loại màn DP / LCD / GP của thư mục), điểm trong list (codes) chưa có ảnh '
+                        'cho đủ số màn (tivi mỗi màn 1 ô; GP chỉ cần 1 ảnh / điểm trừ gp_full), điểm trong list (codes) chưa có ảnh '
                         'thì có slide toàn ô trống; chiến dịch 10% / 30% không chèn. Xong trả missing_slides (file, '
                         'số slide). Dùng khi người dùng muốn nhìn slide là thấy chỗ thiếu.'),
         code_fixes=_T('Ảnh đặt SAI Code_RP → gắn vào đúng điểm khi xuất, JSON {"MÃ_SAI": "MÃ_ĐÚNG"} (vd '
@@ -3544,6 +3552,7 @@ class Handler(BaseHTTPRequestHandler):
                 'output': 'images' if str(d.get('output') or '').lower() in ('images', 'image', 'anh', 'ảnh') else 'pptx',
                 'split_by_folder': bool(d.get('split_by_folder')),
                 'mark_missing': bool(d.get('mark_missing') or preset['opts'].get('mark_missing')),
+                'gp_full': bool(d.get('gp_full') or preset['opts'].get('gp_full')),
                 'row_overrides': row_overrides}
         with open(os.path.join(jd, 'job.json'), 'w', encoding='utf-8') as f:
             json.dump(spec, f, ensure_ascii=False)
@@ -3970,7 +3979,8 @@ class Handler(BaseHTTPRequestHandler):
                'missing_photos': miss[:lim], 'not_in_file_tong': nim[:lim], 'off': offl[:lim],
                'extra_photo_codes': extra[:lim], 'ok_codes': [r['code'] for r in okl][:2000],
                'verify_codes': verify[:200], 'verify_sites': sum(1 for r in miss if r.get('photo_codes')),
-               'plans': plan_checks(rels, list_rows, master, merged, (date_info or {}).get('old')) if rels else None,
+               'plans': plan_checks(rels, list_rows, master, merged, (date_info or {}).get('old'),
+                                    bool(d.get('gp_full'))) if rels else None,
                'truncated': any(len(x) > lim for x in (miss, nim, offl, extra))}
         if photos_state == 'checked':
             miss_codes = [r.get('matched_code') or r['code'] for r in rep_['rows'] if r['status'] == 'missing']
@@ -4764,7 +4774,7 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         return out
 
     def mt_compare_list(self, a):
-        body = {k: a[k] for k in ('codes', 'list_link', 'link', 'links', 'folders') if a.get(k)}
+        body = {k: a[k] for k in ('codes', 'list_link', 'link', 'links', 'folders', 'gp_full') if a.get(k)}
         if isinstance(body.get('codes'), str):
             body['codes'] = [c for c in re.split(r'[\s,;|]+', body['codes']) if c]
         body['wait'] = MCP_WAIT
@@ -4863,6 +4873,7 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
         body = {'title': str(a.get('title') or 'Report')[:120], 'use_default': True,
                 'split_by_folder': bool(a.get('split_by_folder')),
                 'mark_missing': bool(a.get('mark_missing')),
+                'gp_full': bool(a.get('gp_full')),
                 'output': 'images' if str(a.get('output') or '').lower() in ('images', 'image', 'anh', 'ảnh') else 'pptx'}
         for k in ('preset_id', 'background'):
             if a.get(k):

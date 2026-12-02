@@ -1669,6 +1669,77 @@ def screen_qty(row, show=None):
     return total
 
 
+_GP_LABELS = {'GP'} | {lab for _k, lab in _GP_FORM_COLS}
+
+
+def required_photos(row, types=None, gp_full=False):
+    """Số ẢNH cần để nghiệm thu 1 điểm (kiểm tra thiếu ảnh / ô «THIẾU ẢNH»).
+
+    Màn TIVI (LCD, DP, DS, LED…): mỗi màn 1 ảnh. Màn GP (khung poster, kể cả GP_Inside / GP_Study…): thực tế chụp
+    ĐẠI DIỆN — điểm có GP chỉ cần 1 ảnh, trừ khi gp_full (chiến dịch ghi rõ «100% GP» / người dùng yêu cầu).
+    `types`: chỉ tính các loại màn này (thư mục «DP LCD», «GP»…); None = mọi loại.
+    """
+    t = {str(x).upper() for x in (types or []) if x}
+    show = {k: (not t or k in t) for k in _QTY_SHOW_ORDER}
+    parts = screen_parts(row, show)
+    tv = sum(n for n, lab in parts if lab not in _GP_LABELS)
+    gp = sum(n for n, lab in parts if lab in _GP_LABELS)
+    if tv <= 0 and gp <= 0:
+        return 0 if t else screen_qty(row, show)
+    return int(tv + (gp if gp_full else min(gp, 1)))
+
+
+_PLAN_TYPE_RE = re.compile(r'(?<![A-Z0-9])(DP|LCD|GP|DS|LED)(?![A-Z0-9])')
+
+
+def plan_percent(name):
+    """Tỉ lệ chụp nghiệm thu trong tên thư mục chiến dịch → (tỉ lệ chung | None, {loại màn: tỉ lệ}).
+
+    «Rohto - Ms. Mai - 100%» → (100, {}); «Activate Game - 100% DP, LCD, 20% GP» → (100, {DP: 100, LCD: 100,
+    GP: 20}); «Unipass - 10%, Add ngày thứ 2» → (10, {}).
+    """
+    up = unicodedata.normalize('NFD', str(name or '')).upper()
+    up = ''.join(ch for ch in up if unicodedata.category(ch) != 'Mn').replace('Đ', 'D')
+    ms = list(re.finditer(r'(\d{1,3}(?:[.,]\d+)?)\s*%', up))
+    if not ms:
+        return None, {}
+    overall, by = None, {}
+    for i, m in enumerate(ms):
+        p = float(m.group(1).replace(',', '.'))
+        seg = up[m.end(): ms[i + 1].start() if i + 1 < len(ms) else len(up)]
+        seg = re.split(r'\s-\s|_', seg)[0]
+        ts = _PLAN_TYPE_RE.findall(seg)
+        for t in ts:
+            by[t] = p
+        if not ts:
+            overall = p
+    if overall is None:
+        overall = max(by.values())
+    return overall, by
+
+
+def plan_rule(folder_rel, gp_full=False):
+    """Quy tắc nghiệm thu của 1 thư mục chiến dịch → (tỉ lệ % | None, [loại màn phải đủ], GP đủ từng khung?).
+
+    Loại màn lấy từ thư mục cha («University/DP LCD/…»); tỉ lệ từ tên thư mục (plan_percent). Tên ghi riêng từng
+    loại («100% DP, LCD, 20% GP») thì loại ≥ 100% phải đủ, loại còn lại chụp mẫu. GP chỉ cần 1 ảnh / điểm trừ khi tên
+    ghi rõ «100% GP» hoặc gp_full=True.
+    """
+    parts = [x for x in str(folder_rel or '').split('/') if x]
+    if not parts:
+        return None, [], bool(gp_full)
+    ftypes = sorted({t for seg in parts[:-1] for t in _PLAN_TYPE_RE.findall(seg.upper())})
+    overall, by = plan_percent(parts[-1])
+    gpf = bool(gp_full) or by.get('GP', 0) >= 100
+    if overall is None or not by:
+        return overall, ftypes, gpf
+    full = sorted(t for t, p in by.items() if p >= 100 and (not ftypes or t in ftypes))
+    if full:
+        return 100.0, full, gpf
+    scope = ftypes or sorted(by)
+    return min(by.get(t, overall) for t in scope), scope, gpf
+
+
 def place_label(row):
     """Tên địa điểm đóng dấu / tiêu đề phụ: Name · District (từ Excel theo mã)."""
     row = row or {}

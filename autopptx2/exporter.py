@@ -35,7 +35,7 @@ from .datasource import (match_row, build_merged_groups, build_info_rows,
                          _info_value_wrap_chars, _address_line,
                          location_fx_fields, build_store_index,
                          order_groups, filter_groups_by_geo,
-                         group_export_chunks, screen_qty)
+                         group_export_chunks, screen_qty, required_photos)
 
 
 class ExportCancelled(Exception):
@@ -77,6 +77,8 @@ class ExportJob:
     # None = theo qty_show như cũ
     pad_qty_show: dict | None = None
     pad_exact: bool = False           # ô trống báo thiếu: đúng số màn còn thiếu, không lấp cho đủ lưới slide
+    # ô trống báo thiếu theo quy tắc nghiệm thu: {'types': [...], 'gp_full': bool} → datasource.required_photos
+    pad_required: dict | None = None
 
 
 @dataclass
@@ -1238,8 +1240,11 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
             rep.unmatched.append(code)
 
         name_val = str(clean(row.get('Name'))).strip() or code
-        sq = (screen_qty(row, job.pad_qty_show if job.pad_qty_show is not None else job.qty_show)
-              if job.pad_blank_slides else 0)
+        if job.pad_blank_slides and job.pad_required is not None:
+            sq = required_photos(row, job.pad_required.get('types'), job.pad_required.get('gp_full'))
+        else:
+            sq = (screen_qty(row, job.pad_qty_show if job.pad_qty_show is not None else job.qty_show)
+                  if job.pad_blank_slides else 0)
         photo_n = len(paths)
         info_rows = build_info_rows(row, photo_n or sq or 1, job.qty_show)
         sibs = [r for r in (job.excel_rows or [])

@@ -824,6 +824,34 @@ class DesignServerTest(T.RemoteMcpTest):
         for x in ms.values():
             self.assertEqual(cnt[x['slide']], x['blanks'], (x, cnt))
 
+    def test_gp_one_photo_rule(self):
+        """Màn GP (khung poster) chụp đại diện: 1 ảnh / điểm là đủ; tivi mỗi màn 1 ảnh; «100% GP» / gp_full → đủ từng
+        khung; tên ghi riêng «100% DP, LCD, 20% GP» → DP/LCD phải đủ, GP chụp mẫu (thật: link W47 Tuấn)."""
+        from autopptx2.datasource import required_photos, plan_percent, plan_rule, build_merged_groups
+        uni = {'Channel': 'University', 'DP': 4, 'GP': 12, 'GP_Inside': 2, 'GP_Study': 10}
+        bld = {'Channel': 'Building', 'GP': 16, 'GP_Inside': 16}
+        self.assertEqual((required_photos(uni), required_photos(uni, ['DP', 'LCD']), required_photos(uni, ['GP']),
+                          required_photos(uni, ['GP'], True)), (5, 4, 1, 12))
+        self.assertEqual((required_photos(bld), required_photos(bld, None, True)), (1, 16))
+        self.assertEqual(plan_percent('Activate Game - G3_Ms. My - 100% DP, LCD, 20% GP'),
+                         (100.0, {'DP': 100.0, 'LCD': 100.0, 'GP': 20.0}))
+        self.assertEqual(plan_percent('MWG_Unipass - G1_Ms. Châu - 10%, Add ngày thứ 2'), (10.0, {}))
+        self.assertEqual(plan_rule('W/University/DP LCD/Activate - 100% DP, LCD, 20% GP'), (100.0, ['DP', 'LCD'], False))
+        self.assertEqual(plan_rule('W/University/GP/Activate - 100% DP, LCD, 20% GP'), (20.0, ['GP'], False))
+        self.assertEqual(plan_rule('W/Building/X - 100% GP'), (100.0, ['GP'], True))
+        self.assertEqual(plan_rule('W/Building/Rohto - 100%', gp_full=True), (100.0, [], True))
+        # thật: Building Rohto 100%, mỗi tòa 1 ảnh, 8–16 khung GP → đủ; bật gp_full → thiếu
+        master = {'MELODYA': {'Code_RP': 'MELODYA', 'Name': 'Melody A', 'Channel': 'Building', 'GP': 16, 'GP_Inside': 16},
+                  'MELODYB': {'Code_RP': 'MELODYB', 'Name': 'Melody B', 'Channel': 'Building', 'GP': 16, 'GP_Inside': 16}}
+        mg = build_merged_groups(master)
+        rels = ['W47/Building/Rohto - Ms. Mai - 100%/MELODYA (1).jpg', 'W47/Building/Rohto - Ms. Mai - 100%/MELODYB (1).jpg']
+        lst = [{'Code_RP': c} for c in master]
+        p = self.S.plan_checks(rels, lst, master, mg)[0]
+        self.assertEqual((p['status'], p.get('fewer_photos_than_screens'), p['gp_full']), ('ok', None, False))
+        p = self.S.plan_checks(rels, lst, master, mg, gp_full=True)[0]
+        self.assertEqual([(x['code'], x['photos'], x['screens']) for x in p['fewer_photos_than_screens']],
+                         [('MELODYA', 1, 16), ('MELODYB', 1, 16)])
+
     def test_view_photos_all_and_offset(self):
         """AI xem tới 24 ảnh mỗi mã; còn ảnh thì có next (offset) để xem tiếp — không kết luận khi chưa xem hết."""
         _, tok = self.full_connect()
