@@ -662,7 +662,7 @@ function addrText(rel, g, loc){
 }
 function stampText(rel){
   const fx = S.opts.fx; if (!fx.use_timestamp) return '';
-  const x = S.exif.get(rel); if (!x) return fx.use_exif ? 'không EXIF' : '';
+  const x = S.exif.get(rel); if (!x) return '!không có ngày chụp (EXIF) — để trống ngày giờ';
   const date = {'DD/MM/YYYY': `${x.d}/${x.mo}/${x.y}`, 'MM/DD/YYYY': `${x.mo}/${x.d}/${x.y}`, 'YYYY-MM-DD': `${x.y}-${x.mo}-${x.d}`, 'YYYY/MM/DD': `${x.y}/${x.mo}/${x.d}`}[fx.date_format] || `${x.d}/${x.mo}/${x.y}`;
   let hh = +x.h, time = `${x.h}:${x.mi}`;
   if (/12h/i.test(fx.time_format)){ const ap = hh >= 12 ? 'PM' : 'AM'; hh = hh % 12 || 12; time = `${String(hh).padStart(2, '0')}:${x.mi} ${ap}`; }
@@ -985,7 +985,7 @@ function renderSide(){
       </div>
       <div class="card" style="gap:8px">
         <label class="c"><input type="checkbox" data-fx="add_background" ${fx.add_background ? 'checked' : ''}> Nền tối sau chữ</label>
-        <label class="c"><input type="checkbox" data-fx="use_exif" ${fx.use_exif ? 'checked' : ''}> Lấy giờ từ EXIF ảnh gốc</label>
+        <span class="tiny muted">Ngày giờ lấy từ EXIF của ảnh gốc. Ảnh không có ngày chụp (gửi qua Zalo / Messenger, ảnh chụp màn hình) thì để trống — không in giờ tải lên.</span>
         <label class="c"><input type="checkbox" data-fx="stamp_location" ${fx.stamp_location ? 'checked' : ''}> Ghi địa điểm (GPS → địa chỉ)</label>
         <label class="c"><input type="checkbox" data-fx="stamp_address" ${fx.stamp_address ? 'checked' : ''}> In địa chỉ điểm (theo FILE TỔNG)</label>
         <span class="tiny muted" style="padding-left:24px">Ghi rõ «Địa chỉ điểm: …». Bật cùng GPS thì ảnh có GPS in nơi chụp, ảnh không có GPS mới in địa chỉ điểm.</span>

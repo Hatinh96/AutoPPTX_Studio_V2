@@ -677,10 +677,18 @@ def _exif_datetime(path):
         with Image.open(path) as im:
             exif = im.getexif()
         if exif:
-            for tag in (36867, 306):
-                if tag in exif:
-                    val = datetime.datetime.strptime(str(exif.get(tag)), "%Y:%m:%d %H:%M:%S")
+            try:
+                sub = exif.get_ifd(0x8769) or {}        # Exif IFD: DateTimeOriginal / DateTimeDigitized nằm ở đây
+            except Exception:
+                sub = {}
+            for src, tag in ((sub, 36867), (sub, 36868), (exif, 36867), (exif, 306)):
+                if tag not in src:
+                    continue
+                try:
+                    val = datetime.datetime.strptime(str(src.get(tag)).strip()[:19], "%Y:%m:%d %H:%M:%S")
                     break
+                except Exception:
+                    continue
     except Exception:
         val = None
     with _exif_lock:
@@ -949,6 +957,12 @@ def stamp_minimap(img, lat, lon, ts_pos="bottom_right", opacity=85, allow_net=Tr
 #  Timestamp
 # ════════════════════════════════════════════════════════════
 def _dt_from(path, fx):
+    if fx.get('no_exif_blank'):
+        # Trên máy chủ giờ của file là giờ TẢI LÊN, không phải giờ chụp: ảnh không có ngày chụp trong EXIF thì
+        # KHÔNG in ngày giờ (trả None) thay vì in giờ sai. Có EXIF thì luôn dùng EXIF.
+        if not _exif_datetime(path):
+            return None
+        fx = {**fx, 'use_exif': True}
     has_exif = bool(fx.get('use_exif') and _exif_datetime(path))
     if fx.get('random_no_exif') and not has_exif:
         if not (fx.get('fix_time') and fx.get('fix_time_val')):
@@ -990,8 +1004,10 @@ def render_timestamp(img, path, fx, allow_net=True):
     # địa chỉ điểm theo FILE TỔNG: ảnh đã in được nơi chụp thật (GPS) thì thôi, chỉ bù cho ảnh không có GPS
     addr = [] if loc else point_address_lines(fx)
     txt_date = ''
+    dt = None
     if fx.get('use_timestamp', True):
         dt = _dt_from(path, fx)
+    if dt is not None:
         date_map = {"DD/MM/YYYY": "%d/%m/%Y", "MM/DD/YYYY": "%m/%d/%Y",
                     "YYYY-MM-DD": "%Y-%m-%d", "YYYY/MM/DD": "%Y/%m/%d"}
         date_fmt = date_map.get(fx.get('date_format', 'DD/MM/YYYY'), "%d/%m/%Y")

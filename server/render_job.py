@@ -113,6 +113,8 @@ def main(job_dir):
                 skipped.append(f'{label}: {e}')
                 log(f'Bỏ qua {label}: {e}')
                 continue
+            # Trên máy chủ giờ của file ảnh là giờ TẢI LÊN: ảnh không có ngày chụp (EXIF) thì để trống ngày giờ.
+            prep.job.fx = {**(prep.job.fx or {}), 'no_exif_blank': True}
             if mark:
                 from autopptx2.datasource import plan_rule
                 rel = rel_of.get(label, '')
@@ -168,6 +170,11 @@ def main(job_dir):
             for kk, vv in (getattr(rep, 'text_overflow', None) or {}).items():
                 t = tot.setdefault('text_overflow', {}).setdefault(kk, dict(vv, slides=0))
                 t['slides'] += vv.get('slides', 0)
+            ne = getattr(rep, 'no_exif_date', None) or {}
+            if ne.get('photos'):
+                t = tot.setdefault('no_exif_date', {'photos': 0, 'codes': []})
+                t['photos'] += ne['photos']
+                t['codes'] += [c for c in ne.get('codes') or [] if c not in t['codes']]
             if rep.cancelled:
                 cancelled = True
                 break
@@ -181,6 +188,9 @@ def main(job_dir):
             st['report']['fields'] = spec['fields_check']
         if tot.get('text_overflow'):
             st['report']['text_overflow'] = list(tot['text_overflow'].values())[:50]
+        if tot.get('no_exif_date'):
+            st['report']['no_exif_date'] = {'photos': tot['no_exif_date']['photos'],
+                                            'codes': tot['no_exif_date']['codes'][:300]}
         if mark:
             st['report']['missing_slides'] = tot['blank_slides'][:500]
             st['report']['missing_cells'] = sum(b['blanks'] for b in tot['blank_slides'])
@@ -201,7 +211,9 @@ def main(job_dir):
                 plans += (f' · {nb} slide có ô «THIẾU ẢNH» ({st["report"]["missing_cells"]} ô)' if nb
                           else ' · không slide nào thiếu ảnh')
             st['msg'] = f'Xong: {what}{plans} trong {tot["seconds"]:.0f} giây.' + (
-                f' Bỏ qua {len(skipped)} plan không có ảnh hợp lệ.' if skipped else '')
+                f' Bỏ qua {len(skipped)} plan không có ảnh hợp lệ.' if skipped else '') + (
+                f' {tot["no_exif_date"]["photos"]} ảnh không có ngày chụp (EXIF) — để trống ngày giờ.'
+                if tot.get('no_exif_date') else '')
     except Exception as e:
         traceback.print_exc()
         st['state'] = 'failed'

@@ -2489,7 +2489,8 @@ REMOTE_TOOLS = [
                         'list_number="export" không có list; người dùng '
                         'bảo «không đóng số lên ảnh» thì truyền false.'),
         slides_per_file=_I('Tách file mỗi N slide, vd 200 (0 = một file)'),
-        stamp_datetime=_B('Đóng dấu ngày giờ chụp (EXIF) lên ảnh. Bỏ trống = theo mặc định (autopptx_get_default.stamps)'),
+        stamp_datetime=_B('Đóng dấu ngày giờ chụp (EXIF) lên ảnh. Ảnh không có ngày chụp trong EXIF thì để trống '
+                          '(kết quả có no_exif_date). Bỏ trống = theo mặc định (autopptx_get_default.stamps)'),
         stamp_location=_B('In địa chỉ theo GPS (EXIF) của ảnh. Bỏ trống = theo mặc định'),
         stamp_address=_B('In ĐỊA CHỈ ĐIỂM lấy từ FILE TỔNG lên ảnh, có nhãn «Địa chỉ điểm: …» (địa chỉ của điểm, KHÔNG '
                          'phải nơi chụp). Dùng khi ảnh không có GPS (gửi qua Zalo / Messenger) mà người dùng vẫn muốn '
@@ -5295,6 +5296,13 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             out['text_overflow_note'] = ('Các ô chữ này đã co nhỏ hết mức (min_size) mà chữ vẫn TRÀN khung trên '
                                          '«slides» slide — nới khung (w / h), tăng max_lines, giảm min_size hoặc '
                                          'rút ngắn chữ bằng autopptx_design rồi xuất lại.')
+        if rep.get('no_exif_date'):
+            ne = rep['no_exif_date']
+            out['no_exif_date'] = {
+                'photos': ne.get('photos', 0), 'codes': (ne.get('codes') or [])[:50],
+                'note': 'Số ảnh này KHÔNG có ngày chụp trong EXIF (thường do gửi qua Zalo / Messenger, hoặc là ảnh chụp '
+                        'màn hình) nên ĐỂ TRỐNG ngày giờ trên ảnh — không in giờ tải lên. Báo cho người dùng; muốn có '
+                        'ngày giờ thì cần ảnh gốc từ máy chụp.'}
         if (rep.get('list') or {}).get('no_list'):
             ls = rep['list']
             out['list_check'] = {

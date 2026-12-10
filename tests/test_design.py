@@ -450,6 +450,10 @@ class DesignServerTest(T.RemoteMcpTest):
             err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
         self.assertEqual(out['state'], 'done', out)
         self.assertIn('ảnh đã đóng dấu', out.get('msg', ''))
+        # ảnh thử không có ngày chụp (EXIF): để trống ngày giờ và báo rõ số ảnh, không in giờ tải lên
+        self.assertEqual(out['no_exif_date']['photos'], 4, out)
+        self.assertEqual(sorted(out['no_exif_date']['codes']), ['KHONGCO', 'LNK01', 'LNK02'])
+        self.assertIn('4 ảnh không có ngày chụp', out.get('msg', ''))
         names = [f['name'] for f in out['files']]
         self.assertEqual(names, ['Ảnh W48_anh.zip'])
         st, b, _ = self.req('GET', out['files'][0]['download_url'][len(self.base):], raw=True)
@@ -459,7 +463,9 @@ class DesignServerTest(T.RemoteMcpTest):
         orig = self.photos['Tuần 48/LNK01_1.jpg']
         im = Image.open(io.BytesIO(z.read('LNK01/LNK01_1.jpg')))
         self.assertEqual(im.size, (320, 240))                          # giữ nguyên kích thước ảnh gốc
-        self.assertNotEqual(z.read('LNK01/LNK01_1.jpg'), orig)          # đã in dấu
+        plain = Image.open(io.BytesIO(orig)).convert('RGB')
+        diff = sum(1 for a, b in zip(im.convert('RGB').tobytes(), plain.tobytes()) if abs(a - b) > 40)
+        self.assertEqual(diff, 0)                                      # không EXIF: không in chữ nào lên ảnh
 
     def test_many_links_and_plans(self):
         """Nhiều link gộp; link nhiều plan: AI thấy danh sách plan, lọc plan, mỗi plan một file PPTX."""

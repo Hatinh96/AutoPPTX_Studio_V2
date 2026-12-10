@@ -98,8 +98,24 @@ class ExportReport:
     blank_slides: list = field(default_factory=list)
     # ô chữ tự thêm đã co hết cỡ mà vẫn tràn khung: {id: {name, slides, example, size, box}}
     text_overflow: dict = field(default_factory=dict)
+    # bật đóng ngày giờ mà ảnh không có ngày chụp trong EXIF → để trống: {photos: số ảnh, codes: [mã điểm]}
+    no_exif_date: dict = field(default_factory=dict)
     seconds: float = 0.0
     cancelled: bool = False
+
+
+def no_exif_date_report(job, groups):
+    """Ảnh không có ngày chụp (EXIF) trong lần xuất có bật đóng ngày giờ — các ảnh này để trống dấu ngày giờ."""
+    fx = job.fx or {}
+    if not (fx.get('use_timestamp') and fx.get('no_exif_blank')):
+        return {}
+    n, codes = 0, []
+    for code, paths in (groups or {}).items():
+        k = sum(1 for p in (paths or []) if p and not FX.has_exif_datetime(p))
+        if k:
+            n += k
+            codes.append(code)
+    return {'photos': n, 'codes': codes[:300]} if n else {}
 
 
 def estimate(groups, n_per_slide, overview_rows=0, slides_per_file=0,
@@ -1540,6 +1556,8 @@ def export_pptx(job: ExportJob, progress_cb=None, log_cb=None, cancel=None):
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
+    if not rep.cancelled:
+        rep.no_exif_date = no_exif_date_report(job, job.groups)
     rep.seconds = time.time() - t0
     return rep
 
@@ -1633,6 +1651,8 @@ def export_stamped_images(job: ExportJob, out_dir, progress_cb=None, log_cb=None
     if cancel is not None and cancel.is_set():
         rep.cancelled = True
         log('Đã huỷ — giữ ảnh đã lưu.')
+    else:
+        rep.no_exif_date = no_exif_date_report(job, job.groups)
 
     rep.seconds = time.time() - t0
     return rep

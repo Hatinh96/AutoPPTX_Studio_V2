@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import patch
 from PIL import Image
@@ -134,6 +135,60 @@ class TestPointAddressStamp(unittest.TestCase):
             im = render_timestamp(blank, '/fake.jpg', self._fx(stamp_address=True, stamp_location=True), allow_net=False)
         self.assertIn(['161-163 Calmette', 'Quận 1', 'Việt Nam'], seen)         # ảnh không có GPS: bù bằng địa chỉ điểm
         self.assertNotEqual(im.tobytes(), blank.tobytes())
+
+
+class TestNoExifDateBlank(unittest.TestCase):
+    """Máy chủ (no_exif_blank): ảnh không có ngày chụp trong EXIF thì ĐỂ TRỐNG ngày giờ, không in giờ của file."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+        self.plain = os.path.join(self.dir, 'zalo.jpg')
+        Image.new('RGB', (400, 300), (40, 40, 40)).save(self.plain, 'JPEG')
+        self.shot = os.path.join(self.dir, 'goc.jpg')
+        ex = Image.Exif()
+        ex.get_ifd(0x8769)[36867] = '2026:11:29 16:25:01'          # DateTimeOriginal nằm trong Exif IFD
+        Image.new('RGB', (400, 300), (40, 40, 40)).save(self.shot, 'JPEG', exif=ex)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _fx(self, **kw):
+        fx = dict(DEFAULT_FX)
+        fx.update({'use_timestamp': True, 'stamp_location': False, 'show_gps': False})
+        fx.update(kw)
+        return fx
+
+    def test_dt_from(self):
+        import datetime
+        from autopptx2.effects import _dt_from
+        self.assertIsNone(_dt_from(self.plain, self._fx(no_exif_blank=True)))
+        self.assertIsNone(_dt_from(self.plain, self._fx(no_exif_blank=True, use_exif=False)))
+        want = datetime.datetime(2026, 11, 29, 16, 25, 1)
+        self.assertEqual(_dt_from(self.shot, self._fx(no_exif_blank=True)), want)
+        self.assertEqual(_dt_from(self.shot, self._fx(no_exif_blank=True, use_exif=False)), want)   # luôn theo EXIF
+        self.assertIsNotNone(_dt_from(self.plain, self._fx()))        # app máy tính: giờ file trên máy vẫn dùng được
+
+    def test_stamp_left_blank(self):
+        blank = Image.new('RGBA', (400, 300), (40, 40, 40, 255))
+        out = render_timestamp(blank, self.plain, self._fx(no_exif_blank=True), allow_net=False)
+        self.assertEqual(out.tobytes(), blank.tobytes())                               # không EXIF: không in gì
+        out = render_timestamp(blank, self.shot, self._fx(no_exif_blank=True), allow_net=False)
+        self.assertNotEqual(out.tobytes(), blank.tobytes())                            # có EXIF: in ngày giờ chụp
+        out = render_timestamp(blank, self.plain, self._fx(no_exif_blank=True, stamp_address=True,
+                                                           location_excel='1 Lê Lợi\nQuận 1'), allow_net=False)
+        self.assertNotEqual(out.tobytes(), blank.tobytes())                            # dấu khác vẫn in bình thường
+
+    def test_report_counts_photos_without_date(self):
+        from types import SimpleNamespace
+        from autopptx2.exporter import no_exif_date_report
+        groups = {'A01': [self.plain, self.shot], 'B02': [self.shot], 'C03': [self.plain]}
+        job = SimpleNamespace(fx=self._fx(no_exif_blank=True))
+        self.assertEqual(no_exif_date_report(job, groups), {'photos': 2, 'codes': ['A01', 'C03']})
+        self.assertEqual(no_exif_date_report(SimpleNamespace(fx=self._fx()), groups), {})
+        self.assertEqual(no_exif_date_report(SimpleNamespace(fx=self._fx(no_exif_blank=True, use_timestamp=False)),
+                                             groups), {})
 
 
 if __name__ == '__main__':
