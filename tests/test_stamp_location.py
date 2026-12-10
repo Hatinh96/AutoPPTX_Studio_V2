@@ -137,6 +137,24 @@ class TestPointAddressStamp(unittest.TestCase):
         self.assertNotEqual(im.tobytes(), blank.tobytes())
 
 
+class TestStampAddressEdited(unittest.TestCase):
+    """Người dùng sửa chữ địa chỉ in lên ảnh cho một điểm (StampAddress): in đúng như đã gõ, tối đa 3 dòng."""
+
+    def test_edited_text_replaces_file_address(self):
+        from autopptx2.effects import point_address_lines
+        from autopptx2.pipeline import TEXT_OVERRIDE_FIELDS, apply_row_overrides
+        self.assertIn('StampAddress', TEXT_OVERRIDE_FIELDS)
+        rows = {'HCM001': {'Code_RP': 'HCM001', 'Address': 'Tầng trệt, Tòa nhà TTTM Uyên Hưng', 'District': 'Tân Uyên'}}
+        apply_row_overrides(rows, {'hcm001': {'StampAddress': 'TTTM Uyên Hưng\nTân Uyên, Bình Dương\n\nDòng 3\nDòng 4'}})
+        row = rows['HCM001']
+        self.assertEqual(row['Address'], 'Tầng trệt, Tòa nhà TTTM Uyên Hưng')        # ô Address trên slide không đổi
+        self.assertEqual(excel_stamp_location(row), 'TTTM Uyên Hưng\nTân Uyên, Bình Dương\nDòng 3')
+        fx = dict(DEFAULT_FX, stamp_address=True, **location_fx_fields(row))
+        self.assertEqual(point_address_lines(fx), ['TTTM Uyên Hưng', 'Tân Uyên, Bình Dương', 'Dòng 3'])
+        row['StampAddress'] = '   '
+        self.assertEqual(excel_stamp_location(row).split('\n')[0], 'Tầng trệt, Tòa nhà TTTM Uyên Hưng')
+
+
 class TestStampCustomPosition(unittest.TestCase):
     """Chữ dấu đặt tuỳ ý (kéo trên web): position = 'custom' + stamp_x / stamp_y theo % khoảng trống trong ảnh."""
 

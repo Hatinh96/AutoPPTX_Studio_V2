@@ -1868,6 +1868,9 @@ def _district_stamp(row):
 def excel_stamp_location(row):
     """Đóng dấu theo mã Excel: Địa chỉ · Quận · Việt Nam — không lấy tên quán."""
     row = row or {}
+    custom = [p.strip() for p in str(row.get('StampAddress') or '').splitlines() if p.strip()]
+    if custom:                      # người dùng tự sửa chữ địa chỉ in lên ảnh cho điểm này: in đúng như đã gõ
+        return '\n'.join(custom[:3])
     addr = str(clean(row.get('Address'))).strip()
     dist = _district_stamp(row)
     parts = []

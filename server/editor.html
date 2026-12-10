@@ -97,7 +97,8 @@ main#work{flex:1;min-width:0;display:flex;flex-direction:column;background:var(-
 .guide{position:absolute;background:var(--pink-500);z-index:4;pointer-events:none}
 .cell{position:absolute;overflow:hidden;background:#d9dde3}
 .cell img{width:100%;height:100%;display:block}
-.stamp{position:absolute;font-weight:700;white-space:nowrap;line-height:1.1;cursor:move;touch-action:none;user-select:none}
+.stamp{position:absolute;font-weight:700;white-space:nowrap;line-height:1.1;cursor:move;touch-action:none;user-select:none;pointer-events:auto}
+.sbox{position:absolute;pointer-events:none}
 .ttext{width:100%;height:100%;display:flex;align-items:center;overflow:hidden;line-height:1.15;word-break:break-word}
 table.info{width:100%;height:100%;border-collapse:collapse;table-layout:fixed}
 table.info td{padding:0 2px;vertical-align:middle;overflow:hidden}
@@ -653,9 +654,30 @@ async function pumpGeo(){
   geoBusy = false;
 }
 // Địa chỉ ĐIỂM theo FILE TỔNG (có nhãn) — ảnh đã in được nơi chụp theo GPS thì không in thêm.
+// Chữ địa chỉ in lên ảnh do người dùng tự sửa cho từng điểm: {Code_RP: 'dòng 1' + xuống dòng + 'dòng 2'} — lưu trên máy này
+let ADDR_ED = null;
+function addrEdits(){ if (!ADDR_ED){ try { ADDR_ED = JSON.parse(localStorage.getItem(draftKey() + '_addr') || '{}') || {}; } catch(e){ ADDR_ED = {}; } } return ADDR_ED; }
+function saveAddrEdits(){ try { localStorage.setItem(draftKey() + '_addr', JSON.stringify(addrEdits())); } catch(e){} }
+const STAMP_DT = /(^|[^0-9])[0-9]{1,2}[ ]*(:|h)[ ]*[0-9]{2}([^0-9]|$)|(^|[^0-9])[0-9]{1,2}[/.-][0-9]{1,2}[/.-][0-9]{4}([^0-9]|$)|(^|[^0-9])[0-9]{4}[/.-][0-9]{1,2}[/.-][0-9]{1,2}([^0-9]|$)/i;
+async function editStampAddr(code){
+  const g = S.groups.find(x => x.code === code), fx = S.opts.fx;
+  if (!g || !fx.stamp_address){ toast('Chỉ sửa được chữ ĐỊA CHỈ ĐIỂM (bật «In địa chỉ điểm»). Ngày giờ và địa điểm GPS lấy từ ảnh thật, không sửa tay.'); return; }
+  if (g.kind === 'none'){ toast('Điểm này không có trong FILE TỔNG nên không in địa chỉ.'); return; }
+  const a = String(g.address || '').trim(), d = String(g.district || '').trim(), NL = String.fromCharCode(10);
+  const base = (a || d) + (a && d && !a.toLowerCase().includes(d.toLowerCase()) ? NL + (/^[0-9]/.test(d) ? 'Quận ' + d : d) : '');
+  const cur = addrEdits()[code] || base;
+  const v = await modal('Sửa chữ địa chỉ trên ảnh', `<label class="f">${esc(g.code)} — ${esc(g.name || '')}<textarea class="inp" id="saTxt" rows="3" style="resize:vertical;font:inherit;padding:8px">${esc(cur)}</textarea></label><span class="tiny muted">Tối đa 3 dòng, chỉ đổi chữ in trên ảnh của điểm này (FILE TỔNG và ô Address trên slide không đổi). Xoá hết chữ để dùng lại địa chỉ theo FILE TỔNG.</span>`,
+    [['Huỷ', 'btn', null], ['Theo FILE TỔNG', 'btn', ''], ['Lưu', 'btn pri', ov => ov.querySelector('#saTxt').value]], {width: 520, onOpen: ov => { const t = ov.querySelector('#saTxt'); t.focus(); t.select(); }});
+  if (v === null || v === undefined) return;
+  const txt = String(v).split(NL).map(x => x.trim().slice(0, 120)).filter(Boolean).slice(0, 3).join(NL);
+  if (STAMP_DT.test(txt)){ toast('Chữ địa chỉ không được chứa ngày giờ — ngày giờ trên ảnh chỉ lấy từ EXIF của ảnh.'); return; }
+  if (txt && txt !== base) addrEdits()[code] = txt; else delete addrEdits()[code];
+  saveAddrEdits(); renderSlide(); if (S.tab === 'dau') renderSide();
+}
 function addrText(rel, g, loc){
   const fx = S.opts.fx; if (!rel || !fx.stamp_address || !g) return '';
   if (loc && loc[0] !== '!' && loc[0] !== '…') return '';
+  const ed = addrEdits()[g.code]; if (ed) return ed;
   const a = String(g.address || '').trim(), d = String(g.district || '').trim();
   if (!a && !d) return '';
   return (a || d) + (a && d && !a.toLowerCase().includes(d.toLowerCase()) ? '\n' + (/^[0-9]/.test(d) ? 'Quận ' + d : d) : '');
@@ -719,13 +741,16 @@ function renderSlide(){
       const rel = files[i], url = rel ? S.thumbs.get(rel) : '', dm = rel ? S.dims.get(rel) : null;
       if (rel) wantThumb(rel);
       const portrait = dm && dm[1] > dm[0], fit = (a.fit_mode === 'fit' || portrait) ? 'contain' : 'cover';
-      const fx = S.opts.fx, fh = Math.max(7, h * scale * (fx.font_scale || 3.5) / 100), pos = fx.position || 'bottom_right';
+      // chữ dấu nằm TRONG ảnh như file xuất: ảnh đứng / «fit» không lấp đầy ô thì tính theo khung ảnh thật
+      const fx = S.opts.fx, pos = fx.position || 'bottom_right', cw = w * scale, ch = h * scale;
+      const ps = fit === 'contain' && dm && dm[0] > 0 && dm[1] > 0 ? Math.min(cw / dm[0], ch / dm[1]) : 0, pw = ps ? dm[0] * ps : cw, ph = ps ? dm[1] * ps : ch;
+      const fh = Math.max(7, ph * (fx.font_scale || 3.5) / 100);
       const loc = String(locText(rel)), adr = addrText(rel, g, loc);
       const lines = [...adr.split('\n'), ...(adr && loc[0] === '!' ? [] : loc.split('\n')), stampText(rel)].filter(Boolean);
       // vị trí chữ dấu: 4 góc, hoặc 'custom' = kéo chuột đặt tuỳ ý (stamp_x / stamp_y, % khoảng trống trong ảnh)
       const sm = fh * .5, [sx, sy] = pos === 'custom' ? [clamp((fx.stamp_x ?? 100) / 100, 0, 1), clamp((fx.stamp_y ?? 100) / 100, 0, 1)] : [pos.includes('right') ? 1 : 0, pos.includes('bottom') ? 1 : 0];
-      const stamp = rel && lines.length ? `<span class="stamp" data-m="${sm}" title="Kéo để đặt vị trí chữ dấu" style="font-size:${fh}px;white-space:normal;width:max-content;max-width:${Math.max(20, w * scale - fh)}px;text-align:${sx > .5 ? 'right' : 'left'};${stampPos(sm, sx, sy)};${fx.add_background ? 'background:rgba(0,0,0,.75);padding:' + fh * .25 + 'px ' + fh * .35 + 'px' : 'text-shadow:0 0 2px #000'}">${lines.map(l => { const warn = l === 'không EXIF' || l[0] === '!', dim = l[0] === '…'; return `<span style="display:block;color:${warn ? '#fca5a5' : fx.text_color};${dim ? 'opacity:.7;font-style:italic' : ''}">${esc(warn && l[0] === '!' ? l.slice(1) : l)}</span>`; }).join('')}</span>` : '';
-      return `<div class="cell" style="left:${px(x)};top:${px(y)};width:${px(w)};height:${px(h)};border-radius:${(a.radius || 0) / 100 * Math.min(w, h) * scale / 2}px;${fit === 'contain' ? 'background:transparent' : ''}">${url ? `<img src="${url}" alt="" style="object-fit:${fit}">` : (rel ? '' : `<span style="position:absolute;inset:0;display:grid;place-items:center;color:#5b6472;font-size:11px">Ảnh ${i + 1}</span>`)}${stamp}</div>`;
+      const stamp = rel && lines.length ? `<span class="stamp" data-m="${sm}" data-code="${esc(g ? g.code : '')}" title="Kéo để đặt vị trí · bấm đúp để sửa chữ địa chỉ" style="font-size:${fh}px;white-space:normal;width:max-content;max-width:${Math.max(20, pw - fh)}px;text-align:${sx > .5 ? 'right' : 'left'};${stampPos(sm, sx, sy)};${fx.add_background ? 'background:rgba(0,0,0,.75);padding:' + fh * .25 + 'px ' + fh * .35 + 'px' : 'text-shadow:0 0 2px #000'}">${lines.map(l => { const warn = l === 'không EXIF' || l[0] === '!', dim = l[0] === '…'; return `<span style="display:block;color:${warn ? '#fca5a5' : fx.text_color};${dim ? 'opacity:.7;font-style:italic' : ''}">${esc(warn && l[0] === '!' ? l.slice(1) : l)}</span>`; }).join('')}</span>` : '';
+      return `<div class="cell" style="left:${px(x)};top:${px(y)};width:${px(w)};height:${px(h)};border-radius:${(a.radius || 0) / 100 * Math.min(w, h) * scale / 2}px;${fit === 'contain' ? 'background:transparent' : ''}">${url ? `<img src="${url}" alt="" style="object-fit:${fit}">` : (rel ? '' : `<span style="position:absolute;inset:0;display:grid;place-items:center;color:#5b6472;font-size:11px">Ảnh ${i + 1}</span>`)}${stamp ? `<div class="sbox" style="left:${(cw - pw) / 2}px;top:${(ch - ph) / 2}px;width:${pw}px;height:${ph}px">${stamp}</div>` : ''}</div>`;
     }).join('');
     parts.image = `<div class="el ${vis.image ? '' : 'hid'}" data-el="image" style="${box('image')};${op(a)}">${inner}</div>`;
   }
@@ -790,7 +815,7 @@ const HANDLES = [['nw', 0, 0], ['n', .5, 0], ['ne', 1, 0], ['e', 1, .5], ['se', 
 const CURSORS = {nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize'};
 
 // ═══════════════════════ kéo / đổi cỡ / hít ═══════════════════════
-let drag = null, stampDrag = null;
+let drag = null, stampDrag = null, stampClick = null;
 const stampPos = (m, sx, sy) => `left:calc(${m}px + (100% - ${2 * m}px) * ${sx});top:calc(${m}px + (100% - ${2 * m}px) * ${sy});transform:translate(${-sx * 100}%, ${-sy * 100}%)`;
 function guides(xs, ys){
   const el = $('#slide'); el.querySelectorAll('.guide').forEach(g => g.remove());
@@ -808,7 +833,7 @@ function snapVal(cands, lines, tol){ let best = null; for (const c of cands) for
 $('#slide').addEventListener('pointerdown', e => {
   const stp = e.target.closest('.stamp');
   if (stp && stp.closest('.cell')){        // kéo chữ dấu trong ảnh → vị trí tuỳ ý cho mọi ảnh
-    stampDrag = {el: stp, m: +stp.dataset.m || 0, sx: e.clientX, sy: e.clientY, r: stp.getBoundingClientRect(), cr: stp.closest('.cell').getBoundingClientRect(), moved: false};
+    stampDrag = {el: stp, code: stp.dataset.code || '', m: +stp.dataset.m || 0, sx: e.clientX, sy: e.clientY, r: stp.getBoundingClientRect(), cr: stp.parentElement.getBoundingClientRect(), moved: false};
     $('#slide').setPointerCapture(e.pointerId); e.preventDefault(); return;
   }
   const hd = e.target.closest('.hd'), elx = e.target.closest('.el');
@@ -868,7 +893,9 @@ $('#slide').addEventListener('pointermove', e => {
 $('#slide').addEventListener('pointerup', () => {
   if (stampDrag){
     const d = stampDrag; stampDrag = null;
-    if (d.moved){ pushUndo(); const fx = S.opts.fx; fx.position = 'custom'; fx.stamp_x = Math.round(d.fx * 1000) / 10; fx.stamp_y = Math.round(d.fy * 1000) / 10; saveDraft(); renderSlide(); if (S.tab === 'dau') renderSide(); }
+    if (d.moved){ pushUndo(); const fx = S.opts.fx; fx.position = 'custom'; fx.stamp_x = Math.round(d.fx * 1000) / 10; fx.stamp_y = Math.round(d.fy * 1000) / 10; saveDraft(); renderSlide(); if (S.tab === 'dau') renderSide(); stampClick = null; }
+    else if (stampClick && stampClick.code === d.code && Date.now() - stampClick.t < 450){ stampClick = null; editStampAddr(d.code); }   // bấm đúp
+    else stampClick = {code: d.code, t: Date.now()};
     return;
   }
   if (!drag) return;
@@ -1011,10 +1038,12 @@ function renderSide(){
         <span class="tiny muted">Ngày giờ lấy từ EXIF của ảnh gốc. Ảnh không có ngày chụp (gửi qua Zalo / Messenger, ảnh chụp màn hình) thì để trống — không in giờ tải lên.</span>
         <label class="c"><input type="checkbox" data-fx="stamp_location" ${fx.stamp_location ? 'checked' : ''}> Ghi địa điểm (GPS → địa chỉ)</label>
         <label class="c"><input type="checkbox" data-fx="stamp_address" ${fx.stamp_address ? 'checked' : ''}> In địa chỉ điểm (theo FILE TỔNG)</label>
-        <span class="tiny muted" style="padding-left:24px">Chỉ in địa chỉ và quận của điểm. Bật cùng GPS thì ảnh có GPS in nơi chụp, ảnh không có GPS mới in địa chỉ điểm.</span>
+        <span class="tiny muted" style="padding-left:24px">Chỉ in địa chỉ và quận của điểm. Bật cùng GPS thì ảnh có GPS in nơi chụp, ảnh không có GPS mới in địa chỉ điểm. Bấm đúp vào chữ địa chỉ trên ảnh xem trước để sửa chữ cho điểm đó.</span>
+        ${Object.keys(addrEdits()).length ? `<span class="tiny" style="padding-left:24px">Đã sửa chữ địa chỉ của ${Object.keys(addrEdits()).length} điểm · <a href="#" id="saClear">dùng lại theo FILE TỔNG</a></span>` : ''}
         <label class="c"><input type="checkbox" data-fx="minimap" ${fx.minimap ? 'checked' : ''}> Mini-map GPS góc ảnh</label>
       </div>
       <p class="small muted" style="margin:0">Xem trước dùng ngày giờ EXIF đọc ngay trên máy. Máy chủ đóng dấu thật lúc xuất.</p>`;
+    const sac = s.querySelector('#saClear'); if (sac) sac.onclick = e => { e.preventDefault(); ADDR_ED = {}; saveAddrEdits(); renderSide(); renderSlide(); };
     s.querySelectorAll('[data-pos]').forEach(b => b.onclick = () => { pushUndo(); fx.position = b.dataset.pos; saveDraft(); renderSide(); renderSlide(); });
     s.querySelectorAll('[data-color]').forEach(b => b.onclick = () => { pushUndo(); fx.text_color = b.dataset.color; saveDraft(); renderSide(); renderSlide(); });
   } else {
@@ -1741,7 +1770,8 @@ function runExport(title, files, output = 'pptx'){
         await Promise.all([1, 2, 3, 4, 5, 6].map(async () => { while (!bad && k < all.length){ const f = all[k++]; if (!(await readable(f))) bad = f; } }));
         if (bad) throw new Error(`Không đọc được ảnh «${bad.name}» — ảnh đã bị đổi tên, sửa hoặc xoá sau khi chọn thư mục (hoặc ổ đĩa / thẻ nhớ đã ngắt). Chọn lại thư mục ảnh rồi xuất lại.`);
         if (!all.length) throw new Error('Không có ảnh nào để tải lên — chọn lại thư mục ảnh.'); }
-      const j = await api('/jobs', {method: 'POST', json: {preset: {layout: S.layout, opts: S.opts}, background: S.bg, title, output}}); jid = j.id;
+      const texts = {}; if (S.opts.fx.stamp_address) for (const g of S.groups){ const t = g.kind !== 'none' && addrEdits()[g.code]; if (t) texts[g.code] = {StampAddress: t}; }
+      const j = await api('/jobs', {method: 'POST', json: {preset: {layout: S.layout, opts: S.opts}, background: S.bg, title, output, ...(Object.keys(texts).length ? {texts} : {})}}); jid = j.id;
       const list = files.map(r => ({rel: r, file: S.files.get(r)})).filter(x => x.file), total = list.reduce((a, x) => a + x.file.size, 0);
       let sent = 0, done = 0, idx = 0; const inflight = new Map(), t0 = Date.now();
       const tick = () => { const cur = sent + [...inflight.values()].reduce((a, b) => a + b, 0), sec = (Date.now() - t0) / 1000, sp = cur / Math.max(sec, .5);

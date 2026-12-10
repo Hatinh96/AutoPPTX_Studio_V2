@@ -2657,6 +2657,11 @@ _NUM_FIELDS = ('DP', 'LCD', 'GP', 'GP_Inside', 'GP_Ground', 'GP_Facilities', 'GP
                'GP_Floor', 'DS', 'DPS', 'DPF', 'LED', 'TrafficDay', 'TrafficWeek')
 
 
+# giờ phút (16:25, 16h25) hoặc ngày đủ năm (29/11/2026, 2026-11-29) — không cho gõ vào chữ địa chỉ in lên ảnh
+STAMP_DATETIME_RE = re.compile(r'(?<!\d)\d{1,2}\s*(?::|h)\s*\d{2}(?!\d)|(?<!\d)\d{1,2}[/.\-]\d{1,2}[/.\-]\d{4}(?!\d)'
+                               r'|(?<!\d)\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}(?!\d)', re.I)
+
+
 def clean_texts(texts):
     """{Code_RP: {cột: giá trị}} người dùng / AI sửa chữ cho 1 lần xuất → đã kiểm tra."""
     if isinstance(texts, str):
@@ -2686,6 +2691,15 @@ def clean_texts(texts):
                     v = int(v) if v == int(v) else v
                 except ValueError:
                     errs.append(f'{c}.{k}: cần số')
+                    continue
+            elif k == 'StampAddress':
+                # chữ địa chỉ in lên ảnh: giữ xuống dòng (tối đa 3 dòng); không nhận ngày giờ — ngày giờ chỉ lấy từ EXIF
+                lines = [re.sub(r'[\x00-\x1f]+', ' ', x).strip()[:120]
+                         for x in str(v if v is not None else '').splitlines()]
+                v = '\n'.join([x for x in lines if x][:3])
+                if STAMP_DATETIME_RE.search(v):
+                    errs.append(f'{c}.StampAddress: chữ địa chỉ không được chứa ngày giờ (ngày giờ trên ảnh chỉ lấy '
+                                f'từ EXIF của ảnh)')
                     continue
             else:
                 v = re.sub(r'[\x00-\x1f]+', ' ', str(v if v is not None else '')).strip()[:300]

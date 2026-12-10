@@ -348,7 +348,10 @@ class RemoteMcpStyleTest(RemoteMcpTest):
         txt = ' '.join(parts)
         for want in ('ĐIỂM ĐÃ SỬA TÊN', '99 Đường Mới', 'ĐIỂM BỔ SUNG'):
             self.assertIn(want.casefold(), txt.casefold(), want)
-        for bad in ('{"LNK01": {"Password": "x"}}', '{"LNK01": {"GP": "nhiều"}}'):
+        # chữ địa chỉ in lên ảnh sửa theo điểm: không nhận ngày giờ (ngày giờ trên ảnh chỉ lấy từ EXIF)
+        for bad in ('{"LNK01": {"Password": "x"}}', '{"LNK01": {"GP": "nhiều"}}',
+                    '{"LNK01": {"StampAddress": "99 Đường Mới 29/11/2026"}}',
+                    '{"LNK01": {"StampAddress": "99 Đường Mới\\n16:25"}}'):
             err, msg = self.tool(at, 'autopptx_export_from_link', {
                 'link': 'https://drive.google.com/drive/folders/abc', 'title': 'X', 'texts': bad})
             self.assertTrue(err, bad)

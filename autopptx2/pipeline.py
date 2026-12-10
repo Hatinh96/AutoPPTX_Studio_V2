@@ -277,7 +277,8 @@ class Prepared:
 TEXT_OVERRIDE_FIELDS = ('Name', 'Location', 'Address', 'Ward', 'District', 'City', 'Channel', 'Type',
                         'Size', 'GP_Size', 'Note', 'Except', 'DP', 'LCD', 'GP', 'GP_Inside', 'GP_Ground',
                         'GP_Facilities', 'GP_Parking', 'GP_Study', 'GP_Floor', 'DS', 'DPS', 'DPF', 'LED',
-                        'TrafficDay', 'TrafficWeek', 'Quantity')
+                        'TrafficDay', 'TrafficWeek', 'Quantity',
+                        'StampAddress')      # chữ địa chỉ IN LÊN ẢNH của điểm (thay Address · Quận), tối đa 3 dòng
 
 
 def apply_row_overrides(by_code, overrides):
