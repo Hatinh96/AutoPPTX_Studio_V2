@@ -2492,7 +2492,7 @@ REMOTE_TOOLS = [
         stamp_datetime=_B('Đóng dấu ngày giờ chụp (EXIF) lên ảnh. Ảnh không có ngày chụp trong EXIF thì để trống '
                           '(kết quả có no_exif_date). Bỏ trống = theo mặc định (autopptx_get_default.stamps)'),
         stamp_location=_B('In địa chỉ theo GPS (EXIF) của ảnh. Bỏ trống = theo mặc định'),
-        stamp_address=_B('In ĐỊA CHỈ ĐIỂM lấy từ FILE TỔNG lên ảnh, có nhãn «Địa chỉ điểm: …» (địa chỉ của điểm, KHÔNG '
+        stamp_address=_B('In ĐỊA CHỈ ĐIỂM lấy từ FILE TỔNG lên ảnh, chỉ địa chỉ + quận, không kèm nhãn (địa chỉ của điểm, KHÔNG '
                          'phải nơi chụp). Dùng khi ảnh không có GPS (gửi qua Zalo / Messenger) mà người dùng vẫn muốn '
                          'thấy địa chỉ trên ảnh. Bật cùng stamp_location thì ảnh có GPS in nơi chụp thật, ảnh không có '
                          'GPS mới in địa chỉ điểm. Bỏ trống = theo mặc định'),
@@ -2618,7 +2618,12 @@ STYLE_OPTIONS = [
     ('fx.use_timestamp', 'bool', 'Đóng dấu ngày giờ chụp (EXIF thật của ảnh)', None),
     ('fx.text_color', 'color', 'Màu chữ dấu ngày giờ / địa điểm', None),
     ('fx.font_scale', 'number', 'Cỡ chữ dấu ngày giờ (% chiều cao ảnh)', (1, 12)),
-    ('fx.position', 'choice', 'Vị trí dấu ngày giờ', _POS),
+    ('fx.position', 'choice', 'Vị trí dấu ngày giờ: 4 góc, hoặc "custom" = đặt tuỳ ý theo fx.stamp_x / fx.stamp_y',
+     _POS + ['custom']),
+    ('fx.stamp_x', 'number', 'Khi fx.position = "custom": vị trí ngang của chữ dấu (%), 0 = sát trái, 100 = sát phải',
+     (0, 100)),
+    ('fx.stamp_y', 'number', 'Khi fx.position = "custom": vị trí dọc của chữ dấu (%), 0 = sát trên, 100 = sát dưới',
+     (0, 100)),
     ('fx.display_mode', 'choice', 'Nội dung dấu', ['Ngày + Giờ', 'Chỉ ngày', 'Chỉ giờ']),
     ('fx.date_format', 'choice', 'Định dạng ngày', ['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD', 'YYYY/MM/DD']),
     ('fx.time_format', 'choice', 'Định dạng giờ', ['24h', '24h + giây', '12h AM/PM', '12h + giây']),
@@ -2628,7 +2633,7 @@ STYLE_OPTIONS = [
     ('fx.line_spacing', 'number', 'Giãn dòng chữ dấu', (0.8, 3)),
     ('fx.stamp_margin_pct', 'number', 'Lề chữ dấu (% cạnh ảnh)', (0, 20)),
     ('fx.stamp_location', 'bool', 'In địa điểm theo GPS thật của ảnh', None),
-    ('fx.stamp_address', 'bool', 'In địa chỉ điểm theo FILE TỔNG, có nhãn «Địa chỉ điểm:» (ảnh có GPS và đang bật '
+    ('fx.stamp_address', 'bool', 'In địa chỉ điểm theo FILE TỔNG, không kèm nhãn (ảnh có GPS và đang bật '
                                  'stamp_location thì in nơi chụp thật)', None),
     ('fx.show_gps', 'bool', 'In toạ độ GPS', None),
     ('fx.minimap', 'bool', 'Mini-map góc ảnh (theo GPS thật)', None),

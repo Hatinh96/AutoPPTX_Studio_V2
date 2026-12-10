@@ -88,7 +88,7 @@ class TestExcelStampAddress(unittest.TestCase):
 
 
 class TestPointAddressStamp(unittest.TestCase):
-    """In ĐỊA CHỈ ĐIỂM theo FILE TỔNG lên ảnh: có nhãn rõ, không thay cho nơi chụp thật theo GPS."""
+    """In ĐỊA CHỈ ĐIỂM theo FILE TỔNG lên ảnh: không kèm nhãn, không thay cho nơi chụp thật theo GPS."""
     ROW = {'Name': 'Highlands Coffee Calmette', 'Address': '161-163 Calmette', 'District': '1'}
 
     def _fx(self, **kw):
@@ -103,7 +103,7 @@ class TestPointAddressStamp(unittest.TestCase):
         self.assertFalse(DEFAULT_FX['stamp_address'])
         self.assertEqual(point_address_lines(self._fx()), [])
         self.assertEqual(point_address_lines(self._fx(stamp_address=True)),
-                         ['Địa chỉ điểm: 161-163 Calmette', 'Quận 1'])           # có nhãn, bỏ dòng «Việt Nam»
+                         ['161-163 Calmette', 'Quận 1'])                          # không nhãn, bỏ dòng «Việt Nam»
         self.assertEqual(point_address_lines({'stamp_address': True, 'location_excel': ''}), [])   # ngoài FILE TỔNG
 
     def test_prints_on_photo_without_date(self):
@@ -135,6 +135,38 @@ class TestPointAddressStamp(unittest.TestCase):
             im = render_timestamp(blank, '/fake.jpg', self._fx(stamp_address=True, stamp_location=True), allow_net=False)
         self.assertIn(['161-163 Calmette', 'Quận 1', 'Việt Nam'], seen)         # ảnh không có GPS: bù bằng địa chỉ điểm
         self.assertNotEqual(im.tobytes(), blank.tobytes())
+
+
+class TestStampCustomPosition(unittest.TestCase):
+    """Chữ dấu đặt tuỳ ý (kéo trên web): position = 'custom' + stamp_x / stamp_y theo % khoảng trống trong ảnh."""
+
+    def _center(self, **kw):
+        from PIL import ImageChops
+        blank = Image.new('RGBA', (800, 600), (40, 40, 40, 255))
+        fx = dict(DEFAULT_FX)
+        fx.update({'use_timestamp': False, 'stamp_location': False, 'show_gps': False, 'stamp_address': True,
+                   'add_background': False, 'location_excel': '1 Lê Lợi'})
+        fx.update(kw)
+        out = render_timestamp(blank, '/fake.jpg', fx, allow_net=False)
+        box = ImageChops.difference(out.convert('RGB'), blank.convert('RGB')).getbbox()
+        self.assertIsNotNone(box)
+        return (box[0] + box[2]) / 2 / 800, (box[1] + box[3]) / 2 / 600
+
+    def test_custom_xy(self):
+        from autopptx2.effects import stamp_custom_xy
+        self.assertIsNone(stamp_custom_xy({'position': 'bottom_right', 'stamp_x': 10, 'stamp_y': 10}))
+        self.assertEqual(stamp_custom_xy({'position': 'custom', 'stamp_x': 25, 'stamp_y': 150}), (0.25, 1.0))
+        self.assertEqual(stamp_custom_xy({'position': 'custom', 'stamp_x': 'x'}), (1.0, 1.0))
+
+    def test_stamp_follows_custom_position(self):
+        x, y = self._center(position='custom', stamp_x=0, stamp_y=0)
+        self.assertLess(x, 0.25); self.assertLess(y, 0.15)
+        x, y = self._center(position='custom', stamp_x=100, stamp_y=100)
+        self.assertGreater(x, 0.75); self.assertGreater(y, 0.85)
+        x, y = self._center(position='custom', stamp_x=50, stamp_y=50)
+        self.assertAlmostEqual(x, 0.5, delta=0.03); self.assertAlmostEqual(y, 0.5, delta=0.03)
+        x, y = self._center(position='top_left', stamp_x=100, stamp_y=100)       # chọn góc: bỏ qua stamp_x / stamp_y
+        self.assertLess(x, 0.25); self.assertLess(y, 0.15)
 
 
 class TestNoExifDateBlank(unittest.TestCase):

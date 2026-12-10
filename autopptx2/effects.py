@@ -50,7 +50,7 @@ DEFAULT_FX = {
     'location_list': '',
     'location_address': '',
     'stamp_location': False,
-    'stamp_address': False,   # in ĐỊA CHỈ ĐIỂM theo FILE TỔNG, có nhãn «Địa chỉ điểm:» (không phải nơi chụp theo GPS)
+    'stamp_address': False,   # in ĐỊA CHỈ ĐIỂM theo FILE TỔNG, chỉ địa chỉ, không kèm nhãn (không phải nơi chụp theo GPS)
     'display_mode': 'Ngày + Giờ',
     'date_format': 'DD/MM/YYYY',
     'time_format': '24h',
@@ -74,6 +74,9 @@ DEFAULT_FX = {
     'logo_opacity': 50,
     'logo_position': 'bottom_right',
     'stamp_margin_pct': 3.5,
+    # position = 'custom' (kéo chữ dấu trên web): vị trí theo % khoảng trống — 0 = sát trái / trên, 100 = sát phải / dưới
+    'stamp_x': 100.0,
+    'stamp_y': 100.0,
     'minimap': False,
     'minimap_opacity': 85,
     'auto_enhance': False,
@@ -131,19 +134,30 @@ def stamps_text(fx):
                 or fx.get('stamp_address'))
 
 
-POINT_ADDRESS_LABEL = 'Địa chỉ điểm: '
+def stamp_custom_xy(fx):
+    """Vị trí chữ dấu tự đặt: position = 'custom' + stamp_x / stamp_y (%) → (fx, fy) trong 0..1, không thì None."""
+    fx = fx or {}
+    if fx.get('position') != 'custom':
+        return None
+    out = []
+    for k in ('stamp_x', 'stamp_y'):
+        try:
+            out.append(min(1.0, max(0.0, float(fx.get(k, 100)) / 100.0)))
+        except Exception:
+            out.append(1.0)
+    return tuple(out)
 
 
 def point_address_lines(fx):
-    """Địa chỉ của ĐIỂM lấy từ FILE TỔNG (Address · Quận), dòng đầu mang nhãn «Địa chỉ điểm:» để người xem
-    không nhầm với nơi chụp theo GPS của ảnh. Điểm không có trong FILE TỔNG → không in gì."""
+    """Địa chỉ của ĐIỂM lấy từ FILE TỔNG (Address · Quận), chỉ in địa chỉ, không kèm nhãn.
+    Điểm không có trong FILE TỔNG → không in gì."""
     fx = fx or {}
     if not fx.get('stamp_address'):
         return []
     bits = [b for b in location_stamp_lines(fx.get('location_excel')) if b.casefold() != 'việt nam']
     if not bits:
         return []
-    return [POINT_ADDRESS_LABEL + bits[0]] + bits[1:3]
+    return bits[:3]
 
 
 # ════════════════════════════════════════════════════════════
@@ -1105,7 +1119,12 @@ def render_timestamp(img, path, fx, allow_net=True):
 
         pos = fx.get('position', 'bottom_right')
         x, y = margin, margin
-        if "right" in pos:
+        custom = stamp_custom_xy(fx)
+        if custom:
+            x = margin + int(round(custom[0] * max(0, w - tw - margin * 2)))
+            y = margin + int(round(custom[1] * max(0, h - th - margin * 2)))
+            pos = 'custom_right' if custom[0] > 0.5 else 'custom_left'      # chỉ để căn lề chữ bên dưới
+        if "right" in pos and not custom:
             x = w - tw - margin
         if "bottom" in pos:
             y = h - th - int(margin * 1.5)
