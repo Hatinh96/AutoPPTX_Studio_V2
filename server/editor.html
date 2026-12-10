@@ -521,16 +521,35 @@ $('#dirInput').onchange = e => {
   const root = (fs[0].webkitRelativePath || fs[0].name).split('/')[0];
   addFiles(fs.map(f => ({file: f, path: f.webkitRelativePath || f.name})), root);
 };
-async function readEntry(entry, path, out){
-  if (entry.isFile){ await new Promise(r => entry.file(f => { out.push({file: f, path: path + f.name}); r(); }, () => r())); return; }
+// bad: file / thư mục trình duyệt KHÔNG đọc được (ảnh trên Google Drive / OneDrive chưa tải về máy, trong file zip, ổ mạng…)
+async function readEntry(entry, path, out, bad = []){
+  if (entry.isFile){ await new Promise(r => entry.file(f => { out.push({file: f, path: path + f.name}); r(); }, () => { bad.push(path + entry.name); r(); })); return; }
   if (!entry.isDirectory) return;
   const rd = entry.createReader();
-  while (true){ const batch = await new Promise(r => rd.readEntries(r, () => r([]))); if (!batch.length) break; for (const e of batch) await readEntry(e, path + entry.name + '/', out); }
+  while (true){ const batch = await new Promise(r => rd.readEntries(r, () => { bad.push(path + entry.name + '/'); r([]); })); if (!batch.length) break; for (const e of batch) await readEntry(e, path + entry.name + '/', out, bad); }
 }
 async function onDrop(e){
   e.preventDefault(); document.querySelectorAll('.drop').forEach(d => d.classList.remove('over'));
-  const items = [...(e.dataTransfer.items || [])].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
-  for (const en of items){ const out = []; log('Đang đọc thư mục ' + en.name + '…'); await readEntry(en, '', out); if (out.length) addFiles(out, en.name); }
+  // lấy hết từ dataTransfer NGAY (sau await đầu tiên trình duyệt xoá sạch)
+  const dt = e.dataTransfer || {}, plain = [...(dt.files || [])];
+  const entries = [...(dt.items || [])].map(i => (i.kind === undefined || i.kind === 'file') && i.webkitGetAsEntry ? i.webkitGetAsEntry() : null).filter(Boolean);
+  const loose = [], bad = [], noImg = []; let added = 0;
+  for (const en of entries){
+    if (en.isFile){ await readEntry(en, '', loose, bad); continue; }      // file ảnh thả lẻ: gom chung một nhóm
+    const out = [], b0 = bad.length; log('Đang đọc thư mục ' + en.name + '…'); await readEntry(en, '', out, bad);
+    if (out.some(x => IMG.test(x.file.name) && !x.file.name.startsWith('.'))){ addFiles(out, en.name); added++; }
+    else if (bad.length === b0) noImg.push(en.name);
+  }
+  if (!entries.length) for (const f of plain) loose.push({file: f, path: f.name});      // trình duyệt không đưa entry: dùng danh sách file
+  if (loose.some(x => IMG.test(x.file.name) && !x.file.name.startsWith('.'))){ addFiles(loose, 'Ảnh thả lẻ'); added++; }
+  else if (loose.length) noImg.push(loose.length + ' file thả lẻ');
+  if (bad.length){
+    log(`Không đọc được ${bad.length} file / thư mục vừa thả.`);
+    modal('Không đọc được ảnh vừa thả', `<p>Trình duyệt không đọc được <b>${bad.length}</b> file / thư mục, ví dụ:</p><p class="tiny">${bad.slice(0, 5).map(x => '«' + esc(x) + '»').join('<br>')}</p><p>Thường gặp khi ảnh nằm trong <b>Google Drive / OneDrive chưa tải về máy</b>, trong <b>file zip</b> đang mở, trên ổ mạng, hoặc file vừa bị đổi tên / xoá. Hãy chép ảnh ra một thư mục trên máy (vd Desktop) rồi kéo lại, hoặc bấm vào ô «Thư mục ảnh» để chọn thư mục.</p>${added ? '<p class="tiny muted">Các ảnh đọc được đã được thêm.</p>' : ''}`, [['Đóng', 'btn pri', null]], {width: 520});
+  } else if (!added){
+    const msg = noImg.length ? `Không có ảnh png / jpg / webp trong: ${noImg.slice(0, 3).join(', ')}.` : 'Không nhận được file nào từ thao tác kéo thả — hãy kéo thư mục hoặc file ảnh từ File Explorer, hoặc bấm vào ô «Thư mục ảnh» để chọn.';
+    log(msg); toast(msg);
+  }
 }
 const thumbQ = []; let thumbBusy = 0;
 function wantThumb(rel){
@@ -960,7 +979,7 @@ function renderSide(){
       </div>
       <div class="card"><div class="h"><span class="step">2</span>Thư mục ảnh</div>
         <div class="drop" id="drop" role="button" tabindex="0"><span class="di"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2 2h10v10H3z"/><path d="M12 12v5M9.5 14.5 12 12l2.5 2.5"/></svg></span>
-          <b>Kéo thả thư mục vào đây</b><span class="small">hoặc bấm để chọn — gồm cả thư mục con</span></div>
+          <b>Kéo thả thư mục hoặc ảnh vào đây</b><span class="small">hoặc bấm để chọn — gồm cả thư mục con</span></div>
         ${S.folders.map((x, i) => `<div class="fold"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--blue-400)" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7h6l2 2h10v10H3z"/></svg><div><b>${esc(x.name)}</b><span class="tiny muted">${x.items.length} ảnh · ${fmtB(x.bytes)} · trên máy, chưa tải lên</span></div><button class="btn icon sm ghost" data-rmf="${i}" aria-label="Bỏ thư mục">×</button></div>`).join('')}
         ${photos ? `<div class="g3"><div class="stat"><b>${a ? a.groups_all : '…'}</b><span>mã ảnh</span></div><div class="stat"><b class="ok">${c ? c.avatar : '…'}</b><span>có avatar</span></div><div class="stat"><b class="${c && (c.none + c.fuzzy) ? 'warn' : ''}">${c ? c.none + c.fuzzy : '…'}</b><span>lệch FILE TỔNG</span></div></div>
         <button class="btn" id="bDup" style="justify-content:center" title="So trên máy bạn: cùng ảnh dùng cho 2 điểm khác nhau, ảnh trùng, ảnh quá tối">Kiểm tra ảnh trùng / ảnh tối${S.dupResult ? ` · ${S.dupResult.cross ? '⚠️ ' + S.dupResult.cross + ' nhóm khác điểm' : 'không trùng khác điểm'}` : ''}</button>
