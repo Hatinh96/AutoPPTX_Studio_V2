@@ -652,6 +652,14 @@ async function pumpGeo(){
   }
   geoBusy = false;
 }
+// Địa chỉ ĐIỂM theo FILE TỔNG (có nhãn) — ảnh đã in được nơi chụp theo GPS thì không in thêm.
+function addrText(rel, g, loc){
+  const fx = S.opts.fx; if (!rel || !fx.stamp_address || !g) return '';
+  if (loc && loc[0] !== '!' && loc[0] !== '…') return '';
+  const a = String(g.address || '').trim(), d = String(g.district || '').trim();
+  if (!a && !d) return '';
+  return 'Địa chỉ điểm: ' + (a || d) + (a && d && !a.toLowerCase().includes(d.toLowerCase()) ? '\n' + (/^[0-9]/.test(d) ? 'Quận ' + d : d) : '');
+}
 function stampText(rel){
   const fx = S.opts.fx; if (!fx.use_timestamp) return '';
   const x = S.exif.get(rel); if (!x) return fx.use_exif ? 'không EXIF' : '';
@@ -712,7 +720,8 @@ function renderSlide(){
       if (rel) wantThumb(rel);
       const portrait = dm && dm[1] > dm[0], fit = (a.fit_mode === 'fit' || portrait) ? 'contain' : 'cover';
       const fx = S.opts.fx, fh = Math.max(7, h * scale * (fx.font_scale || 3.5) / 100), pos = fx.position || 'bottom_right';
-      const lines = [...String(locText(rel)).split('\n'), stampText(rel)].filter(Boolean);
+      const loc = String(locText(rel)), adr = addrText(rel, g, loc);
+      const lines = [...adr.split('\n'), ...(adr && loc[0] === '!' ? [] : loc.split('\n')), stampText(rel)].filter(Boolean);
       const stamp = rel && lines.length ? `<span class="stamp" style="font-size:${fh}px;white-space:normal;max-width:${Math.max(20, w * scale - fh)}px;text-align:${pos.includes('right') ? 'right' : 'left'};${pos.includes('right') ? 'right' : 'left'}:${fh * .5}px;${pos.includes('bottom') ? 'bottom' : 'top'}:${fh * .5}px;${fx.add_background ? 'background:rgba(0,0,0,.75);padding:' + fh * .25 + 'px ' + fh * .35 + 'px' : 'text-shadow:0 0 2px #000'}">${lines.map(l => { const warn = l === 'không EXIF' || l[0] === '!', dim = l[0] === '…'; return `<span style="display:block;color:${warn ? '#fca5a5' : fx.text_color};${dim ? 'opacity:.7;font-style:italic' : ''}">${esc(warn && l[0] === '!' ? l.slice(1) : l)}</span>`; }).join('')}</span>` : '';
       return `<div class="cell" style="left:${px(x)};top:${px(y)};width:${px(w)};height:${px(h)};border-radius:${(a.radius || 0) / 100 * Math.min(w, h) * scale / 2}px;${fit === 'contain' ? 'background:transparent' : ''}">${url ? `<img src="${url}" alt="" style="object-fit:${fit}">` : (rel ? '' : `<span style="position:absolute;inset:0;display:grid;place-items:center;color:#5b6472;font-size:11px">Ảnh ${i + 1}</span>`)}${stamp}</div>`;
     }).join('');
@@ -978,6 +987,8 @@ function renderSide(){
         <label class="c"><input type="checkbox" data-fx="add_background" ${fx.add_background ? 'checked' : ''}> Nền tối sau chữ</label>
         <label class="c"><input type="checkbox" data-fx="use_exif" ${fx.use_exif ? 'checked' : ''}> Lấy giờ từ EXIF ảnh gốc</label>
         <label class="c"><input type="checkbox" data-fx="stamp_location" ${fx.stamp_location ? 'checked' : ''}> Ghi địa điểm (GPS → địa chỉ)</label>
+        <label class="c"><input type="checkbox" data-fx="stamp_address" ${fx.stamp_address ? 'checked' : ''}> In địa chỉ điểm (theo FILE TỔNG)</label>
+        <span class="tiny muted" style="padding-left:24px">Ghi rõ «Địa chỉ điểm: …». Bật cùng GPS thì ảnh có GPS in nơi chụp, ảnh không có GPS mới in địa chỉ điểm.</span>
         <label class="c"><input type="checkbox" data-fx="minimap" ${fx.minimap ? 'checked' : ''}> Mini-map GPS góc ảnh</label>
       </div>
       <p class="small muted" style="margin:0">Xem trước dùng ngày giờ EXIF đọc ngay trên máy. Máy chủ đóng dấu thật lúc xuất.</p>`;
@@ -1628,14 +1639,16 @@ $('#bExport').onclick = () => {
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input type="file" id="xList" accept=".xlsx,.xlsm" class="inp" style="flex:1;min-width:200px"><span class="tiny muted" id="xListName">${S.orderList ? 'Đang dùng: ' + esc(S.orderList.name) : ''}</span></div>
       <span class="tiny muted">Có list: slide xuất <b>đúng thứ tự list</b>, tiêu đề và trang «List cửa hàng» <b>đánh số như list</b> (đọc cột Report Code / Code_RP, giữ nhóm từng thành phố).</span>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="f" style="flex:1;min-width:200px">Đánh số
-        <select class="inp" id="xNum"><option value="no">Theo cột No. / STT của list</option><option value="col">Theo cột khác (A, B…)</option><option value="export">Liên tục 1, 2, 3… (chỉ điểm được xuất)</option><option value="seq">Theo vị trí trong cả list (đếm xuyên nhóm)</option><option value="group">Đánh lại từ 1 mỗi nhóm / thành phố</option><option value="none">Không đánh số</option></select></label>
+        <select class="inp" id="xNum"><option value="no">Theo cột No. / STT của list</option><option value="col">Theo cột khác (A, B…)</option><option value="export">Liên tục 1, 2, 3… theo thứ tự slide (không cần list)</option><option value="seq">Theo vị trí trong cả list (đếm xuyên nhóm)</option><option value="group">Đánh lại từ 1 mỗi nhóm / thành phố</option><option value="none">Không đánh số</option></select></label>
         <label class="f" id="xNumColW" style="width:110px;display:none">Cột<input class="inp" id="xNumCol" placeholder="A" maxlength="30"></label></div>
       <label class="tiny" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="xNumPhoto"> Đóng số STT lên góc từng ảnh (vd «20», nhiều ảnh «20-1», «20-2»)</label>
+      <span class="tiny muted"><b>Không có list</b> vẫn đánh số được: chọn «Liên tục 1, 2, 3…» — số nằm ở tiêu đề slide, góc ảnh và cột STT trang «List cửa hàng».</span>
     </div>
     <div class="card" style="gap:10px;padding:14px">
       <label class="c"><input type="checkbox" id="xTs" ${S.opts.fx.use_timestamp ? 'checked' : ''}> Đóng ngày giờ lên ảnh</label>
       <label class="c"><input type="checkbox" id="xLoc" ${S.opts.fx.stamp_location ? 'checked' : ''}> In địa điểm theo GPS của ảnh <span class="muted">(đường · phường · quận · tỉnh)</span></label>
       <span class="tiny muted" id="xGps" style="padding-left:24px">Đang kiểm tra GPS trong ảnh…</span>
+      <label class="c"><input type="checkbox" id="xAddr" ${S.opts.fx.stamp_address ? 'checked' : ''}> In địa chỉ điểm theo FILE TỔNG <span class="muted">(ghi «Địa chỉ điểm: …» — dùng cho ảnh không có GPS)</span></label>
     </div>`,
     [['Huỷ', 'btn', null], ['Tải ảnh lên & xuất', 'btn pri', ov => ({title: ov.querySelector('#xTitle').value.trim() || title, output: ov.querySelector('[data-out].on').dataset.out})]],
     {width: 620, onOpen: ov => {
@@ -1652,6 +1665,7 @@ $('#bExport').onclick = () => {
       ov.querySelector('#xList').onchange = e => { S.orderList = e.target.files[0] || null; ov.querySelector('#xListName').textContent = S.orderList ? 'Đang dùng: ' + S.orderList.name : ''; };
       ov.querySelector('#xTs').onchange = e => { fx.use_timestamp = e.target.checked; saveDraft(); renderSlide(); if (S.tab === 'dau') renderSide(); };
       ov.querySelector('#xLoc').onchange = e => { fx.stamp_location = e.target.checked; saveDraft(); if (S.tab === 'dau') renderSide(); };
+      ov.querySelector('#xAddr').onchange = e => { fx.stamp_address = e.target.checked; saveDraft(); renderSlide(); if (S.tab === 'dau') renderSide(); };
       countGps(files).then(([n, jpg]) => {
         const el = ov.querySelector('#xGps'); if (!el) return;
         if (!jpg){ el.textContent = ''; return; }
@@ -1684,22 +1698,33 @@ function runExport(title, files, output = 'pptx'){
     {t: 'Tải ảnh lên máy chủ', s: 'run', d: 'Đang chuẩn bị…', p: 0}, {t: output === 'images' ? 'Đóng dấu ảnh trên máy chủ' : 'Dựng slide trên máy chủ', s: 'wait', d: 'Chờ'}, {t: 'Tải kết quả về', s: 'wait', d: ''}];
   const paint = () => { $('#xSteps').innerHTML = st.map((x, i) => `<div class="stp ${x.s}"><span class="b">${x.s === 'done' ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>' : i + 1}</span><div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;padding-bottom:10px"><span class="t">${esc(x.t)}</span><span class="small muted">${x.html || esc(x.d)}</span>${x.p !== undefined && x.s === 'run' ? `<div class="bar"><i style="width:${(x.p * 100).toFixed(1)}%"></i></div>` : ''}</div></div>`).join(''); };
   paint();
-  let stop = false, jid = null;
+  let stop = false, jid = null, started = false;
   exporting = {show: () => ov.classList.remove('hidden')};
+  // lần xuất tạo rồi mà ảnh không lên được (lỗi, đóng tab): huỷ trên máy chủ, khỏi kẹt «3 lần xuất chưa xong»
+  const drop = () => { if (jid && !started){ try { fetch(`api/jobs/${jid}/cancel`, {method: 'POST', keepalive: true, credentials: 'same-origin', headers: {'X-Requested-With': 'autopptx'}}); } catch(e){} } };
+  const onLeave = () => drop();
+  window.addEventListener('pagehide', onLeave);
+  // ảnh bị đổi tên / sửa / xoá sau khi chọn thư mục thì trình duyệt không đọc được nữa — báo đúng lý do
+  const readable = f => f.slice(0, 1).arrayBuffer().then(() => true, () => false);
   $('#xMin').onclick = () => { ov.classList.add('hidden'); $('#bExport').innerHTML = 'Đang xuất…'; };
   $('#xClose').onclick = () => { ov.remove(); exporting = null; $('#bExport').innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>Xuất PPTX'; };
   $('#xCancel').onclick = async () => { stop = true; if (jid){ try { await api(`/jobs/${jid}/cancel`, {method: 'POST'}); } catch(e){} } };
   const put = (url, file, onp) => new Promise((res, rej) => { const x = new XMLHttpRequest(); x.open('PUT', url); x.setRequestHeader('X-Requested-With', 'autopptx');
-    x.upload.onprogress = e => onp && onp(e.loaded); x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch(e){} (x.status === 200 && d.ok !== false) ? res(d) : rej(new Error(d.msg || 'Lỗi ' + x.status)); }; x.onerror = () => rej(new Error('Mất kết nối')); x.send(file); });
+    x.upload.onprogress = e => onp && onp(e.loaded); x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch(e){} (x.status === 200 && d.ok !== false) ? res(d) : rej(new Error(d.msg || 'Lỗi ' + x.status)); }; x.onerror = async () => rej(new Error(await readable(file) ? 'Mất kết nối khi tải ảnh lên — kiểm tra mạng rồi xuất lại.' : `Không đọc được ảnh «${file.name}» — ảnh đã bị đổi tên, sửa hoặc xoá sau khi chọn thư mục. Chọn lại thư mục ảnh rồi xuất lại.`)); x.send(file); });
   (async () => {
     try {
+      { st[1].d = 'Đang kiểm tra ảnh trên máy…'; paint();          // đọc thử trước khi tạo lần xuất: ảnh hỏng thì dừng ngay
+        const all = files.map(r => S.files.get(r)).filter(Boolean); let bad = null, k = 0;
+        await Promise.all([1, 2, 3, 4, 5, 6].map(async () => { while (!bad && k < all.length){ const f = all[k++]; if (!(await readable(f))) bad = f; } }));
+        if (bad) throw new Error(`Không đọc được ảnh «${bad.name}» — ảnh đã bị đổi tên, sửa hoặc xoá sau khi chọn thư mục (hoặc ổ đĩa / thẻ nhớ đã ngắt). Chọn lại thư mục ảnh rồi xuất lại.`);
+        if (!all.length) throw new Error('Không có ảnh nào để tải lên — chọn lại thư mục ảnh.'); }
       const j = await api('/jobs', {method: 'POST', json: {preset: {layout: S.layout, opts: S.opts}, background: S.bg, title, output}}); jid = j.id;
       const list = files.map(r => ({rel: r, file: S.files.get(r)})).filter(x => x.file), total = list.reduce((a, x) => a + x.file.size, 0);
       let sent = 0, done = 0, idx = 0; const inflight = new Map(), t0 = Date.now();
       const tick = () => { const cur = sent + [...inflight.values()].reduce((a, b) => a + b, 0), sec = (Date.now() - t0) / 1000, sp = cur / Math.max(sec, .5);
         st[1].d = `${done}/${list.length} ảnh · ${fmtB(cur)}/${fmtB(total)} · ${fmtB(sp)}/s · còn ~${Math.max(0, Math.round((total - cur) / Math.max(sp, 1)))} giây`; st[1].p = cur / total; paint(); };
       const worker = async () => { while (!stop && idx < list.length){ const k = idx++, it = list[k];
-        for (let at = 1; ; at++){ try { await put(`api/jobs/${jid}/photos/${enc(it.rel)}`, it.file, l => { inflight.set(k, l); tick(); }); break; } catch(e){ if (at >= 3 || /quá|đầy|không hợp lệ|bắt đầu/i.test(e.message)) throw e; await new Promise(r => setTimeout(r, 1500 * at)); } }
+        for (let at = 1; ; at++){ try { await put(`api/jobs/${jid}/photos/${enc(it.rel)}`, it.file, l => { inflight.set(k, l); tick(); }); break; } catch(e){ if (at >= 3 || /quá|đầy|không hợp lệ|bắt đầu|không đọc được/i.test(e.message)) throw e; await new Promise(r => setTimeout(r, 1500 * at)); } }
         inflight.delete(k); sent += it.file.size; done++; tick(); } };
       await Promise.all([1, 2, 3, 4].map(worker));
       if (stop) throw new Error('Đã huỷ.');
@@ -1708,7 +1733,7 @@ function runExport(title, files, output = 'pptx'){
         st[1].d += ' · gửi list bán hàng…'; paint();
         await put(`api/jobs/${jid}/order-list`, S.orderList);
       }
-      await api(`/jobs/${jid}/start`, {method: 'POST'}); st[2].s = 'run'; st[2].d = 'Đang chờ máy chủ…'; st[2].p = 0; paint();
+      await api(`/jobs/${jid}/start`, {method: 'POST'}); started = true; st[2].s = 'run'; st[2].d = 'Đang chờ máy chủ…'; st[2].p = 0; paint();
       while (true){
         const r = await pollJob(jid);
         if (r.state === 'running' || r.state === 'queued'){ st[2].d = r.msg; st[2].p = r.total ? r.done / r.total : 0; paint(); await new Promise(z => setTimeout(z, 1500)); continue; }
@@ -1717,10 +1742,13 @@ function runExport(title, files, output = 'pptx'){
         const rep = r.report || {};
         st[3].html = (r.files || []).map(f => `<a href="api/jobs/${jid}/files/${encodeURIComponent(f.name)}">${esc(f.name)}</a> <span class="muted">(${fmtB(f.size)})</span>`).join('<br>') +
           ((rep.unmatched || []).length ? `<br><span class="warn">${rep.unmatched.length} mã không có trong FILE TỔNG</span>` : '') + ((rep.missing_avatars || []).length ? `<br><span class="warn">${rep.missing_avatars.length} mã thiếu avatar</span>` : '') +
+          (((rep.fields || {}).unfilled || []).length ? `<br><span class="warn">${rep.fields.unfilled.length} ô của mẫu chưa điền (slide để trống chỗ đó): ${rep.fields.unfilled.map(k => '{' + esc(k) + '}').join(', ')}</span>` : '') +
+          ((rep.text_overflow || []).length ? `<br><span class="warn">${rep.text_overflow.length} ô chữ bị tràn khung:</span><br>${rep.text_overflow.slice(0, 10).map(t => `<span class="tiny">«${esc(t.name || t.id || '')}» · ${t.slides} slide · vd “${esc(String(t.example || '').slice(0, 50))}”</span>`).join('<br>')}` : '') +
           ((rep.missing_slides || []).length ? `<br><span class="warn">${rep.missing_slides.length} slide có ô «THIẾU ẢNH»:</span><br>${rep.missing_slides.slice(0, 30).map(m => `<span class="tiny">${esc(m.file)} · slide ${m.slide} · ${esc(m.code)} thiếu ${m.blanks} (${m.photos}/${m.screens})</span>`).join('<br>')}` : '');
         paint(); $('#xClose').disabled = false; $('#xCancel').classList.add('hidden'); exporting.show(); log(r.msg); break;
       }
-    } catch(e){ const i = st.findIndex(x => x.s === 'run'); if (i >= 0){ st[i].d = ''; st[i].html = `<span class="err">${esc(e.message)}</span>`; } paint(); $('#xClose').disabled = false; $('#xCancel').classList.add('hidden'); ov.classList.remove('hidden'); }
+    } catch(e){ drop(); const i = st.findIndex(x => x.s === 'run'); if (i >= 0){ st[i].d = ''; st[i].html = `<span class="err">${esc(e.message)}</span>`; } paint(); $('#xClose').disabled = false; $('#xCancel').classList.add('hidden'); ov.classList.remove('hidden'); }
+    window.removeEventListener('pagehide', onLeave);
   })();
 }
 $('#bJobs').onclick = () => jobsDlg();

@@ -138,6 +138,9 @@ def main(job_dir):
                 t = tot.setdefault('list', {'list_points': ls['list_points'], 'in_list': 0, 'not_in_list': [],
                                             'numbering': ls['numbering']})
                 t['in_list'] += ls['in_list']
+                if ls.get('no_list'):   # không có list: đánh 1, 2, 3… theo thứ tự slide
+                    t['no_list'] = True
+                    t['numbered'] = t.get('numbered', 0) + int(ls.get('numbered') or 0)
                 t['not_in_list'] = (t['not_in_list'] + [c for c in ls['not_in_list'] if c not in t['not_in_list']])[:300]
             st['msg'] = head + f"{prep.stats['groups']} nhóm ảnh → khoảng {prep.stats['slides_est']} slide"
             write(True)

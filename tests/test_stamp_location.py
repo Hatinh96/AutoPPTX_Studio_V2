@@ -86,6 +86,56 @@ class TestExcelStampAddress(unittest.TestCase):
             '53 Võ Văn Ngân\nThủ Đức\nViệt Nam')
 
 
+class TestPointAddressStamp(unittest.TestCase):
+    """In ĐỊA CHỈ ĐIỂM theo FILE TỔNG lên ảnh: có nhãn rõ, không thay cho nơi chụp thật theo GPS."""
+    ROW = {'Name': 'Highlands Coffee Calmette', 'Address': '161-163 Calmette', 'District': '1'}
+
+    def _fx(self, **kw):
+        fx = dict(DEFAULT_FX)
+        fx.update({'use_timestamp': False, 'stamp_location': False, 'show_gps': False})
+        fx.update(location_fx_fields(self.ROW))
+        fx.update(kw)
+        return fx
+
+    def test_off_by_default_and_labelled_lines(self):
+        from autopptx2.effects import point_address_lines
+        self.assertFalse(DEFAULT_FX['stamp_address'])
+        self.assertEqual(point_address_lines(self._fx()), [])
+        self.assertEqual(point_address_lines(self._fx(stamp_address=True)),
+                         ['Địa chỉ điểm: 161-163 Calmette', 'Quận 1'])           # có nhãn, bỏ dòng «Việt Nam»
+        self.assertEqual(point_address_lines({'stamp_address': True, 'location_excel': ''}), [])   # ngoài FILE TỔNG
+
+    def test_prints_on_photo_without_date(self):
+        blank = Image.new('RGBA', (400, 300), (40, 40, 40, 255))
+        fx = self._fx(stamp_address=True)
+        self.assertTrue(needed(fx))
+        im = render_timestamp(blank, '/fake.jpg', fx, allow_net=False)
+        self.assertNotEqual(im.tobytes(), blank.tobytes())
+        self.assertEqual(render_timestamp(blank, '/fake.jpg', self._fx(), allow_net=False).tobytes(), blank.tobytes())
+
+    def test_real_gps_place_wins_over_point_address(self):
+        blank = Image.new('RGBA', (400, 300), (40, 40, 40, 255))
+        seen = []
+        import autopptx2.effects as E
+        real = E.location_stamp_lines
+
+        def spy(text):
+            out = real(text)
+            seen.append(out)
+            return out
+        with patch('autopptx2.effects.resolve_location', return_value='Yersin · Nha Trang'), \
+                patch('autopptx2.effects.location_stamp_lines', side_effect=spy):
+            render_timestamp(blank, '/fake.jpg', self._fx(stamp_address=True, stamp_location=True), allow_net=False)
+        self.assertIn(['Yersin', 'Nha Trang'], seen)
+        self.assertNotIn(['161-163 Calmette', 'Quận 1', 'Việt Nam'], seen)      # ảnh có nơi chụp thật: không in địa chỉ điểm
+        seen.clear()
+        with patch('autopptx2.effects.resolve_location', return_value=''), \
+                patch('autopptx2.effects.location_stamp_lines', side_effect=spy):
+            im = render_timestamp(blank, '/fake.jpg', self._fx(stamp_address=True, stamp_location=True), allow_net=False)
+        self.assertIn(['161-163 Calmette', 'Quận 1', 'Việt Nam'], seen)         # ảnh không có GPS: bù bằng địa chỉ điểm
+        self.assertNotEqual(im.tobytes(), blank.tobytes())
+
+
 if __name__ == '__main__':
     unittest.main()
 

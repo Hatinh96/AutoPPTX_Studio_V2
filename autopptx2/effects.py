@@ -50,6 +50,7 @@ DEFAULT_FX = {
     'location_list': '',
     'location_address': '',
     'stamp_location': False,
+    'stamp_address': False,   # in ĐỊA CHỈ ĐIỂM theo FILE TỔNG, có nhãn «Địa chỉ điểm:» (không phải nơi chụp theo GPS)
     'display_mode': 'Ngày + Giờ',
     'date_format': 'DD/MM/YYYY',
     'time_format': '24h',
@@ -126,7 +127,23 @@ def needed(fx):
 def stamps_text(fx):
     """Có dòng chữ nào in lên ảnh: ngày giờ, toạ độ GPS hoặc địa điểm."""
     fx = fx or {}
-    return bool(fx.get('use_timestamp') or fx.get('show_gps') or fx.get('stamp_location'))
+    return bool(fx.get('use_timestamp') or fx.get('show_gps') or fx.get('stamp_location')
+                or fx.get('stamp_address'))
+
+
+POINT_ADDRESS_LABEL = 'Địa chỉ điểm: '
+
+
+def point_address_lines(fx):
+    """Địa chỉ của ĐIỂM lấy từ FILE TỔNG (Address · Quận), dòng đầu mang nhãn «Địa chỉ điểm:» để người xem
+    không nhầm với nơi chụp theo GPS của ảnh. Điểm không có trong FILE TỔNG → không in gì."""
+    fx = fx or {}
+    if not fx.get('stamp_address'):
+        return []
+    bits = [b for b in location_stamp_lines(fx.get('location_excel')) if b.casefold() != 'việt nam']
+    if not bits:
+        return []
+    return [POINT_ADDRESS_LABEL + bits[0]] + bits[1:3]
 
 
 # ════════════════════════════════════════════════════════════
@@ -970,6 +987,8 @@ def render_timestamp(img, path, fx, allow_net=True):
     loc = resolve_location(path, fx, allow_net=allow_net) if fx.get('stamp_location') else ''
     if gps_line and loc and loc == exif_coord_text(path):
         loc = ''
+    # địa chỉ điểm theo FILE TỔNG: ảnh đã in được nơi chụp thật (GPS) thì thôi, chỉ bù cho ảnh không có GPS
+    addr = [] if loc else point_address_lines(fx)
     txt_date = ''
     if fx.get('use_timestamp', True):
         dt = _dt_from(path, fx)
@@ -993,7 +1012,7 @@ def render_timestamp(img, path, fx, allow_net=True):
         else:
             txt_date = dt.strftime(f"{date_fmt} {time_fmt}")
 
-    if txt_date or gps_line or loc:
+    if txt_date or gps_line or loc or addr:
         base_font_h = max(1, int(h * (float(fx.get('font_scale', 3.5)) / 100)))
         min_font_h = max(6, int(h * 0.015))
         margin = max(2, int(min(w, h) * float(fx.get('stamp_margin_pct', 3.5)) / 100.0))
@@ -1038,6 +1057,8 @@ def render_timestamp(img, path, fx, allow_net=True):
         for _ in range(24):
             font = _font(max(1, font_h))
             loc_lines = []
+            for piece in addr:
+                loc_lines.extend(_wrap(piece, font) or [piece])
             for piece in location_stamp_lines(loc):
                 loc_lines.extend(_wrap(piece, font) or [piece])
             parts = loc_lines + ([gps_line] if gps_line else []) + [txt_date]

@@ -79,6 +79,8 @@ JOB_MAX_GB = float(os.environ.get('AP_JOB_MAX_GB', '4'))       # tối đa ảnh
 JOB_KEEP_HOURS = float(os.environ.get('AP_JOB_KEEP_HOURS', '24'))
 JOB_WORKERS = max(1, int(os.environ.get('AP_JOB_WORKERS', '2')))   # số báo cáo xuất cùng lúc; còn lại xếp hàng
 DISK_RESERVE_GB = float(os.environ.get('AP_DISK_RESERVE_GB', '5'))
+# lần xuất kẹt ở bước tải ảnh lên (trình duyệt lỗi / đóng tab giữa chừng): tự huỷ sau từng này phút không nhận thêm ảnh
+UPLOAD_STALL_MIN = float(os.environ.get('AP_UPLOAD_STALL_MIN', '20'))
 RENDER_PY = os.environ.get('AP_RENDER_PYTHON') or sys.executable
 URL_PREFIX = os.environ.get('AP_URL_PREFIX', '').strip().rstrip('/')
 # Địa chỉ công khai — cho OAuth / link tải; trống = đoán từ Host. Nhiều tên miền thì cách nhau bởi
@@ -645,11 +647,38 @@ def job_worker():
                 pass
 
 
+_upload_touch = {}            # job → lần cuối nhận ảnh tải lên (để biết lần xuất nào đang kẹt)
+
+
+def cancel_stalled_uploads(con, user_id=None):
+    """Lần xuất tạo xong mà ảnh không lên tiếp (trình duyệt báo lỗi, đóng tab, mất mạng) nằm mãi ở «đang tải
+    ảnh lên» và chiếm chỗ giới hạn 3 lần xuất chưa xong → cả tài khoản không xuất được. Quá UPLOAD_STALL_MIN
+    phút không nhận thêm ảnh thì tự huỷ. Lần xuất đang lấy ảnh từ link không tính."""
+    t, n = time.time(), 0
+    q = "SELECT id, created_ts FROM jobs WHERE state='uploading'" + (' AND user_id=?' if user_id else '')
+    for r in con.execute(q, (user_id,) if user_id else ()).fetchall():
+        jid = r['id']
+        if jid in _link_busy or os.path.isfile(os.path.join(job_dir(jid), 'link.json.part')):
+            continue
+        if t - max(r['created_ts'] or 0, _upload_touch.get(jid, 0)) < UPLOAD_STALL_MIN * 60:
+            continue
+        _rm_photos(jid)
+        with _write_lock:
+            con.execute("UPDATE jobs SET state='cancelled', msg=?, finished_ts=? WHERE id=? AND state='uploading'",
+                        (f'Tải ảnh lên bị gián đoạn quá {UPLOAD_STALL_MIN:g} phút — đã tự huỷ, chọn lại ảnh rồi xuất lại.',
+                         t, jid))
+            con.commit()
+        _upload_touch.pop(jid, None)
+        n += 1
+    return n
+
+
 def job_janitor():
     """Dọn job cũ: kết quả sau JOB_KEEP_HOURS, job bỏ dở (chưa bấm xuất) sau 12 giờ."""
     while True:
         try:
             con = db()
+            cancel_stalled_uploads(con)
             t = time.time()
             rows = con.execute(
                 "SELECT id, state, created_ts, finished_ts FROM jobs WHERE "
@@ -2237,7 +2266,7 @@ def openapi_spec():
                            js({'title': {'type': 'string', 'description': 'Tên file PPTX'},
                                'preset_id': {'type': 'string', 'description': 'Từ GET /presets; bỏ trống = mẫu mặc định'},
                                'background': {'type': 'string', 'description': 'path từ GET /manifest/backgrounds'},
-                               'overrides': {'type': 'object', 'description': 'Ghi đè tuỳ chọn mẫu: n_per_slide, sort_mode, channel_filter, city_filter, district_filter, slides_per_file, fx{use_timestamp, stamp_location, minimap…}, qty_show{LCD,DP,DS,GP}'}}))},
+                               'overrides': {'type': 'object', 'description': 'Ghi đè tuỳ chọn mẫu: n_per_slide, sort_mode, channel_filter, city_filter, district_filter, slides_per_file, fx{use_timestamp, stamp_location, stamp_address, minimap…}, qty_show{LCD,DP,DS,GP}'}}))},
             '/jobs/{id}': {
                 'get': op('Trạng thái lần xuất', 'state: uploading → queued → running → done | failed | cancelled. Khi done có files[{name,size}] và report.', params=[jid]),
                 'delete': op('Xoá lần xuất đã xong', params=[jid])},
@@ -2334,6 +2363,8 @@ REMOTE_MCP_INSTRUCTIONS = (
     'từ 1 mỗi thành phố», «không đánh số»): làm đúng yêu cầu bằng list_number — với list_order thì ghi vào no đúng '
     'giá trị ô ở cột người dùng chỉ (số hoặc chữ), với list_link thì truyền list_number = chữ cột / tên cột; không '
     'tự đổi sang cách khác, không rõ cột nào thì hỏi lại. '
+    'Người dùng bảo ĐÁNH SỐ STT LÊN SLIDE / LÊN ẢNH mà KHÔNG gửi list: vẫn làm được — xuất với list_number="export" '
+    '(1, 2, 3… theo thứ tự slide, đóng lên tiêu đề và góc từng ảnh); đừng trả lời «không đánh được». '
     'Người dùng muốn NHÌN SLIDE LÀ THẤY CHỖ THIẾU: xuất với mark_missing=true (+ codes = list): mỗi chiến dịch 1 file, '
     'chiến dịch 100% có ô «THIẾU ẢNH»; xong báo missing_slides (file, slide số mấy, điểm, thiếu mấy màn). '
     'Nhiều link (vd mỗi khu vực một link): truyền links=[…] để gộp. Link có nhiều plan / thư mục con: '
@@ -2442,6 +2473,9 @@ REMOTE_TOOLS = [
                        'mỗi nhóm / thành phố) | "none" (không đánh số). Chữ cột / tên cột chỉ máy chủ tự đọc được khi '
                        'dùng list_link; với list_order thì bạn ghi sẵn giá trị ô cột đó vào no của từng dòng (và vẫn '
                        'truyền list_number để ghi nhận). "export" / "seq" / "group" / "none" dùng được cho cả hai. '
+                       'KHÔNG CÓ LIST mà người dùng vẫn bảo «đánh số STT lên slide / lên ảnh»: truyền "export" — máy chủ '
+                       'đánh 1, 2, 3… theo thứ tự slide (tiêu đề slide + góc từng ảnh, trùng STT trang «List cửa hàng»); '
+                       'các kiểu "no" / chữ cột / "group" cần có list mới đánh được. '
                        'Xong, autopptx_job_status trả list_check (điểm có ảnh nhưng không có trong list).'),
         list_sheets={'type': 'array', 'items': {'type': 'string'},
                      'description': 'Chỉ đọc các sheet này của file list (vd ["F&B List"]); bỏ trống = mọi sheet có cột mã RP'},
@@ -2451,11 +2485,16 @@ REMOTE_TOOLS = [
                   'action=get → fields. Kết quả trả fields_check: unfilled (ô chưa có giá trị, slide để trống), '
                   'unmatched (tên không khớp ô nào), invalid_images.'),
         photo_number=_B('Đóng SỐ STT CỦA LIST lên góc trên-trái TỪNG ẢNH trên slide (điểm 1 ảnh: «20»; nhiều ảnh: '
-                        '«20-1», «20-2»… — ô «THIẾU ẢNH» cũng mang số). Mặc định BẬT khi xuất theo list; người dùng '
+                        '«20-1», «20-2»… — ô «THIẾU ẢNH» cũng mang số). Mặc định BẬT khi xuất theo list hoặc khi '
+                        'list_number="export" không có list; người dùng '
                         'bảo «không đóng số lên ảnh» thì truyền false.'),
         slides_per_file=_I('Tách file mỗi N slide, vd 200 (0 = một file)'),
         stamp_datetime=_B('Đóng dấu ngày giờ chụp (EXIF) lên ảnh. Bỏ trống = theo mặc định (autopptx_get_default.stamps)'),
         stamp_location=_B('In địa chỉ theo GPS (EXIF) của ảnh. Bỏ trống = theo mặc định'),
+        stamp_address=_B('In ĐỊA CHỈ ĐIỂM lấy từ FILE TỔNG lên ảnh, có nhãn «Địa chỉ điểm: …» (địa chỉ của điểm, KHÔNG '
+                         'phải nơi chụp). Dùng khi ảnh không có GPS (gửi qua Zalo / Messenger) mà người dùng vẫn muốn '
+                         'thấy địa chỉ trên ảnh. Bật cùng stamp_location thì ảnh có GPS in nơi chụp thật, ảnh không có '
+                         'GPS mới in địa chỉ điểm. Bỏ trống = theo mặc định'),
         minimap=_B('Mini-map góc ảnh'),
         text_color=_T('Màu chữ chung #RRGGBB (tuỳ chọn)'),
         title_color=_T('Màu tiêu đề #RRGGBB (tuỳ chọn)'),
@@ -2588,6 +2627,8 @@ STYLE_OPTIONS = [
     ('fx.line_spacing', 'number', 'Giãn dòng chữ dấu', (0.8, 3)),
     ('fx.stamp_margin_pct', 'number', 'Lề chữ dấu (% cạnh ảnh)', (0, 20)),
     ('fx.stamp_location', 'bool', 'In địa điểm theo GPS thật của ảnh', None),
+    ('fx.stamp_address', 'bool', 'In địa chỉ điểm theo FILE TỔNG, có nhãn «Địa chỉ điểm:» (ảnh có GPS và đang bật '
+                                 'stamp_location thì in nơi chụp thật)', None),
     ('fx.show_gps', 'bool', 'In toạ độ GPS', None),
     ('fx.minimap', 'bool', 'Mini-map góc ảnh (theo GPS thật)', None),
     ('fx.minimap_opacity', 'int', 'Độ đậm mini-map (%)', (0, 100)),
@@ -3546,10 +3587,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(413, f'Quá {JOB_MAX_GB:g} GB ảnh cho một lần xuất — chia nhỏ báo cáo.')
             if shutil.disk_usage(DATA).free - n < DISK_RESERVE_GB * 1024 ** 3:
                 raise ApiError(507, 'Máy chủ sắp đầy ổ đĩa — báo quản trị dọn bớt.')
+            _upload_touch[jid] = time.time()
             data = self.read_body()
             fp = os.path.join(d, 'photos', *rel.split('/'))
             existed = os.path.isfile(fp)
             atomic_write(fp, data)
+            _upload_touch[jid] = time.time()
             with _write_lock:
                 if not existed:
                     con.execute('UPDATE jobs SET photos=photos+1, bytes=bytes+? WHERE id=?',
@@ -3671,10 +3714,12 @@ class Handler(BaseHTTPRequestHandler):
         row = self.excel_for(con, u['id'])
         if not row:
             raise ApiError(400, 'Chưa có FILE TỔNG trên máy chủ cho tài khoản này — báo quản trị.')
+        cancel_stalled_uploads(con, u['id'])     # lần xuất kẹt ở bước tải ảnh không được chặn lần xuất mới
         busy = con.execute("SELECT COUNT(*) FROM jobs WHERE user_id=? AND state IN "
                            "('uploading','queued','running')", (u['id'],)).fetchone()[0]
         if busy >= 3:
-            raise ApiError(429, 'Bạn đang có 3 lần xuất chưa xong — chờ xong hoặc huỷ bớt.')
+            raise ApiError(429, 'Tài khoản đang có 3 lần xuất chưa xong (người dùng chung tài khoản tính chung) — '
+                                'mở «Lần xuất» để chờ xong hoặc bấm Huỷ lần đang kẹt, rồi xuất lại.')
         if shutil.disk_usage(DATA).free < DISK_RESERVE_GB * 1024 ** 3:
             raise ApiError(507, 'Máy chủ sắp đầy ổ đĩa — báo quản trị dọn bớt.')
         for k in (HERE, os.path.dirname(HERE)):
@@ -5137,7 +5182,7 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             if a.get(src) not in (None, ''):
                 ov[k] = a[src]
         for k, src in (('use_timestamp', 'stamp_datetime'), ('stamp_location', 'stamp_location'),
-                       ('minimap', 'minimap')):
+                       ('stamp_address', 'stamp_address'), ('minimap', 'minimap')):
             if a.get(src) is not None:
                 ov.setdefault('fx', {})[k] = bool(a[src])
         body = {'title': str(a.get('title') or 'Report')[:120], 'use_default': True,
@@ -5181,6 +5226,15 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             body['texts'] = a['texts']
         made = self.loop('POST', '/jobs', body)
         jid = made['id']
+        num_note = ''
+        if not a.get('list_order') and not a.get('list_link'):
+            ln_mode = str(a.get('list_number') or '').strip().lower()
+            if ln_mode in ('export', 'slide', 'xuat', 'seq'):
+                num_note = ('Không có list: slide được đánh số 1, 2, 3… theo thứ tự slide (tiêu đề + góc từng ảnh).')
+            elif ln_mode and ln_mode not in ('none', 'khong', 'off'):
+                num_note = (f'CHƯA ĐÁNH SỐ: list_number="{a.get("list_number")}" cần list bán hàng (list_order / list_link) '
+                            'mà lần này không có. Muốn đánh 1, 2, 3… theo thứ tự slide thì xuất lại với '
+                            'list_number="export"; muốn số như list gửi khách thì xin người dùng file list.')
         try:
             lb = {k: a[k] for k in ('link', 'links', 'folders') if a.get(k)}
             lb['start'] = True
@@ -5202,6 +5256,8 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
                 pass
             raise
         out = self._job_out(self._wait(jid, 4))
+        if num_note:
+            out['numbering_note'] = num_note
         if made.get('fields_check') and 'fields_check' not in out:
             out['fields_check'] = fields_note(made['fields_check'])
         out['next'] = ('Gọi autopptx_job_status với job_id này (wait_seconds=8), lặp lại tới khi state = done, '
@@ -5239,7 +5295,14 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             out['text_overflow_note'] = ('Các ô chữ này đã co nhỏ hết mức (min_size) mà chữ vẫn TRÀN khung trên '
                                          '«slides» slide — nới khung (w / h), tăng max_lines, giảm min_size hoặc '
                                          'rút ngắn chữ bằng autopptx_design rồi xuất lại.')
-        if rep.get('list'):
+        if (rep.get('list') or {}).get('no_list'):
+            ls = rep['list']
+            out['list_check'] = {
+                'numbering': 'export', 'numbered': ls.get('numbered'),
+                'note': (f'Không có list bán hàng: đã đánh số 1, 2, 3… theo THỨ TỰ SLIDE cho {ls.get("numbered", 0)} điểm '
+                         '(tiêu đề slide, góc từng ảnh; trùng cột STT của trang «List cửa hàng»). Muốn số đúng như '
+                         'list gửi khách thì cần list_order / list_link.')}
+        elif rep.get('list'):
             ls = rep['list']
             out['list_check'] = {
                 'points_in_list': ls.get('list_points'), 'exported_in_list': ls.get('in_list'),
@@ -5291,6 +5354,7 @@ color:#fff;font-size:15px;font-weight:600;cursor:pointer}}button.ghost{{backgrou
             if k.startswith('fx.'):
                 fx[k[3:]] = v
         return {'date_time': bool(fx.get('use_timestamp', False)), 'location_gps': bool(fx.get('stamp_location')),
+                'point_address': bool(fx.get('stamp_address')),
                 'date_from_exif': bool(fx.get('use_exif', True)), 'position': fx.get('position', 'bottom_right')}
 
     def mt_save_default(self, a):

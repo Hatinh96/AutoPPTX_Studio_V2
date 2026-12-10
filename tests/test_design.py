@@ -1039,6 +1039,38 @@ class DesignServerTest(T.RemoteMcpTest):
         prs = Presentation(os.path.join(self.S.job_dir(out['job_id']), 'out', 'Khong so anh.pptx'))
         self.assertFalse([sh.name for sl in prs.slides for sh in sl.shapes if sh.name.startswith('STT ')])
         self.assertEqual(self.S.parse_list_order([{'no': 'HN-03', 'code': 'lnk01'}])[0]['no'], 'HN-03')
+        # KHÔNG có list mà vẫn bảo đánh số: export → 1, 2, 3… theo thứ tự slide (tiêu đề + góc ảnh + cột STT)
+        err, out = self.tool(at, 'autopptx_export_from_link', {
+            'link': 'https://drive.google.com/drive/folders/abc', 'title': 'So khong list', 'list_number': 'export'})
+        self.assertFalse(err, out)
+        self.assertIn('1, 2, 3', out.get('numbering_note', ''))
+        t0 = time.time()
+        while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+            err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+        self.assertEqual(out['state'], 'done', out)
+        prs = Presentation(os.path.join(self.S.job_dir(out['job_id']), 'out', 'So khong list.pptx'))
+        texts = [' | '.join(sh.text_frame.text for sh in sl.shapes if sh.has_text_frame and not sh.name.startswith('STT '))
+                 for sl in prs.slides]
+        titles = [t for t in texts if 'Report' in t and 'LIST CỬA HÀNG' not in t]
+        self.assertEqual([t.split('.')[0] for t in titles], [str(i) for i in range(1, len(titles) + 1)], titles)
+        self.assertGreaterEqual(len(titles), 3)
+        badges = [sh.name for sl in prs.slides for sh in sl.shapes if sh.name.startswith('STT ')]
+        self.assertTrue(any(b.startswith('STT 1') for b in badges) and any(b.startswith('STT 3') for b in badges), badges)
+        self.assertIn('THỨ TỰ SLIDE', ' | '.join(texts))                 # trang list vẫn là «thứ tự slide», cột STT
+        self.assertEqual(out['list_check']['numbered'], len(titles))
+        self.assertIn('Không có list', out['list_check']['note'])
+        # không list mà đòi đánh theo cột: không đánh, nói rõ cho AI
+        err, out = self.tool(at, 'autopptx_export_from_link', {
+            'link': 'https://drive.google.com/drive/folders/abc', 'title': 'Cot A khong list', 'list_number': 'A'})
+        self.assertFalse(err, out)
+        self.assertIn('CHƯA ĐÁNH SỐ', out.get('numbering_note', ''))
+        t0 = time.time()
+        while out.get('state') not in ('done', 'failed', 'cancelled') and time.time() - t0 < 240:
+            err, out = self.tool(at, 'autopptx_job_status', {'job_id': out['job_id'], 'wait_seconds': 8})
+        self.assertEqual(out['state'], 'done', out)
+        prs = Presentation(os.path.join(self.S.job_dir(out['job_id']), 'out', 'Cot A khong list.pptx'))
+        self.assertFalse([sh.name for sl in prs.slides for sh in sl.shapes if sh.name.startswith('STT ')])
+        self.assertNotIn('list_check', out)
 
     def test_view_photos_all_and_offset(self):
         """AI xem tới 24 ảnh mỗi mã; còn ảnh thì có next (offset) để xem tiếp — không kết luận khi chưa xem hết."""

@@ -422,6 +422,47 @@ class StoreServerTest(unittest.TestCase):
         st, d = self.req('DELETE', f'/api/jobs/{jid}', self.staff)
         self.assertEqual(st, 200)
 
+    def test_stalled_uploads_do_not_block_account(self):
+        """Lần xuất tạo xong mà ảnh không lên (trình duyệt lỗi) không được chặn cả tài khoản: giới hạn 3 lần xuất
+        chưa xong vẫn giữ, nhưng lần kẹt quá UPLOAD_STALL_MIN phút thì tự huỷ để lần xuất mới chạy được."""
+        import time as _t
+        st, d = self.req('PUT', '/api/excel?target=all', self.admin, make_xlsx(['WEB01', 'WEB02']),
+                         {'X-File-Name': urllib.parse.quote('Ket.xlsx')})
+        self.assertEqual(st, 200, d)
+        from autopptx2 import pipeline as P
+        tpl = P.preset_template('Báo cáo')
+        body = {'preset': {'layout': tpl['layout'], 'opts': tpl['opts']}, 'title': 'Kẹt'}
+        ids = []
+        for _ in range(3):
+            st, job = self.req('POST', '/api/jobs', self.staff, body)
+            self.assertEqual(st, 200, job)
+            ids.append(job['id'])
+        st, d = self.req('POST', '/api/jobs', self.staff, body)          # lần thứ 4 khi 3 lần còn mới: vẫn chặn
+        self.assertEqual(st, 429, d)
+        self.assertIn('Lần xuất', d['msg'])
+        # lần 1 đang nhận ảnh (vừa có ảnh lên), lần 2 và 3 kẹt đã lâu
+        st, d = self.req('PUT', f'/api/jobs/{ids[0]}/photos/f1/WEB01.jpg', self.staff, make_jpeg(64, 48))
+        self.assertEqual(st, 200, d)
+        con = self.S.db()
+        con.execute('UPDATE jobs SET created_ts=created_ts-? WHERE id IN (?,?,?)',
+                    (self.S.UPLOAD_STALL_MIN * 60 + 60, *ids))
+        con.commit()
+        con.close()
+        st, job = self.req('POST', '/api/jobs', self.staff, body)
+        self.assertEqual(st, 200, job)
+        st, d = self.req('GET', '/api/jobs', self.staff)
+        states = {x['id']: x['state'] for x in d['jobs']}
+        self.assertEqual(states[ids[0]], 'uploading')                    # còn đang tải ảnh: không đụng tới
+        self.assertEqual((states[ids[1]], states[ids[2]]), ('cancelled', 'cancelled'))
+        self.assertIn('gián đoạn', next(x['msg'] for x in d['jobs'] if x['id'] == ids[1]))
+        # trang web tự huỷ lần xuất khi tải ảnh lỗi → nhả chỗ ngay
+        for j in (ids[0], job['id']):
+            st, d = self.req('POST', f'/api/jobs/{j}/cancel', self.staff, {})
+            self.assertEqual(st, 200, d)
+        st, d = self.req('POST', '/api/jobs', self.staff, body)
+        self.assertEqual(st, 200, d)
+        self.req('POST', f'/api/jobs/{d["id"]}/cancel', self.staff, {})
+
     def test_api_keys_lifecycle(self):
         """Khoá API: tạo (hiện 1 lần), dùng thay người dùng, bị chặn việc quản trị, thu hồi."""
         st, d = self.req('POST', '/api/me/keys', self.staff, {'name': ''})

@@ -382,6 +382,12 @@ def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
             order_rows=sort_rows).items())
     if not groups:
         raise ValueError('Không còn nhóm ảnh nào sau khi lọc kênh / tỉnh / quận.')
+    # không có list bán hàng mà vẫn muốn đánh số: 1, 2, 3… theo thứ tự slide
+    from .datasource import NUMBER_EXPORTED as _NUM_EXP
+    slide_number = not list_no and str(list_number or '').strip().lower() in _NUM_EXP + ('seq',)
+    if slide_number:
+        list_stats = {'list_points': 0, 'in_list': 0, 'not_in_list': [], 'numbering': 'export',
+                      'no_list': True, 'numbered': len(groups)}
 
     avatars = AvatarIndex()
     if avatar_dir and os.path.isdir(avatar_dir):
@@ -420,6 +426,7 @@ def prepare(*, excel_path, photo_dirs, out_path, preset=None, avatar_dir=None,
         sort_rows=sort_rows,
         list_no=list_no,
         list_photo_number=bool(list_photo_number),
+        slide_number=bool(slide_number),
         list_name=list_name or (os.path.basename(order_list_path) if order_list_path and list_no else ''),
         city_filter=opts.get('city_filter', ALL_CITIES),
         district_filter=opts.get('district_filter', ALL_DISTRICTS),

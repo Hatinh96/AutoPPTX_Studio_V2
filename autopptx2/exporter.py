@@ -66,6 +66,7 @@ class ExportJob:
     list_no: dict = field(default_factory=dict)
     list_name: str = ''
     list_photo_number: bool = True                # đóng số STT của list lên góc từng ảnh («20», nhiều ảnh: «20-1»)
+    slide_number: bool = False                    # KHÔNG có list: vẫn đánh 1, 2, 3… theo thứ tự slide (= STT trang «List cửa hàng»)
     city_filter: str = ''
     district_filter: str = ''
     split_export_by: str = 'none'                 # none | city | district
@@ -1327,6 +1328,9 @@ def _export_groups_to_pptx(job, groups, out_path, rep, temp_dir, log, progress_c
             stt = ln.get('no') if ln and ln.get('no') not in (None, '') else ''
             if stt != '':
                 name_val = f"{stt}. {name_val}"
+        elif job.slide_number:           # không có list: số = thứ tự slide, trùng cột STT của trang «List cửa hàng»
+            ln = {'no': stt}
+            name_val = f"{stt}. {name_val}"
         if job.pad_blank_slides and job.pad_required is not None:
             sq = required_photos(row, job.pad_required.get('types'), job.pad_required.get('gp_full'))
         else:
